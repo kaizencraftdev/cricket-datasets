@@ -1,6 +1,7 @@
 # Design: cricket datasets on Kaggle, kept fresh automatically
 
-Status: draft for the owner to read, 29 Nov 2026. No code is written yet.
+Status: steps 1 to 4 of the build order are done; all five datasets are on Kaggle, private, as of
+30 Nov 2026. Step 5, the weekly schedule, is next.
 
 ## What we are building
 
@@ -155,6 +156,27 @@ Each step ends with something the owner can check.
   to be checked before going more often.
 - **Kaggle link names cannot change later.** Choose each league's link carefully the first
   time, with no years in it (the old IPL link will always say 2008-2022).
+
+## What the first real uploads showed (30 Nov 2026)
+
+All five datasets were created on Kaggle, private, with Kaggle's command-line tool 2.2.5.
+
+- **Size and time.** The all-cricket dataset (26 files, about 2 GB) uploaded in about 13 minutes from a
+  home connection and Kaggle accepted it without complaint. Parquet files stay Parquet.
+- **Kaggle does not say "not found".** Asking about a dataset that does not exist is answered with "no
+  access". Whether a dataset exists is read from the owner's own dataset list instead.
+- **A new dataset cannot be read for a few seconds.** Kaggle is still processing it, so the page update
+  waits until Kaggle reports it ready.
+- **Creating a dataset does not set everything on its page.** The source text and the update frequency
+  only go in with a page update, so one follows every create.
+- **The licence has two spellings.** Kaggle takes the short name when creating and only its own long name
+  when updating a page, so a page update sends back the spelling Kaggle reports.
+- **A page update sends "public" unless told otherwise.** The publish command reads the dataset's current
+  visibility from Kaggle and sends the same value back; a page update on a private dataset was tried and it
+  stayed private.
+- **A page update replaces** the source text, the collaborator list and possibly a cover image set by hand.
+- **Not yet seen:** a second version of a dataset (whether every file is re-uploaded, whether the source
+  text and update frequency survive it), and whether Kaggle keeps the column descriptions that are sent.
 
 ## Known gaps, to settle when the flagship is designed (review of 29 Nov 2026)
 

@@ -18,8 +18,10 @@ manifests/<key>.json, and says what it does and why:
 succeeded, and the run stops at the first failure. It never makes a dataset public and never deletes anything.
 A page update first reads from Kaggle whether the dataset is private and sends that same value back, so it never
 changes who can see the dataset; if it cannot read the value, it sends nothing.
+After a create or a new version, the page update waits until `kaggle datasets status` says `ready`.
 """
 import contextlib
+import csv
 import io
 import json
 import os
@@ -27,6 +29,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import tomllib
 
 import check_built
@@ -43,9 +46,34 @@ PINS = os.path.join(ROOT, "requirements-publish.txt")
 CREATED = "Your private Dataset is being created. Please check progress at "
 VERSIONED = "Dataset version is being created. Please check progress at "
 UPDATED = "successfully updated dataset metadata"
-# kaggle's own hint for an HTTP 404 (kaggle_api_extended.py:1032, printed by format_http_error); "not on Kaggle" is
-# read only from this line, and anything else stops the run (L3 card, L3.5, ruling 5)
-NOT_FOUND = "The resource was not found. Check the spelling of the reference you passed."
+# Whether a dataset is on Kaggle is read from the owner's own list, instead of from `datasets status`, because Kaggle
+# answers 403 there both for "does not exist" and "no access" (L3 card, L3.6). The pinned kaggle prints a page of
+# `datasets list --mine --csv -p <n>` as an optional "Next Page Token = ..." line, then either this header and one row
+# per dataset, `ref` being <owner>/<slug>, or "No datasets found" (kaggle_api_extended.py: dataset_fields and
+# dataset_labels 1254-1255, dataset_list_cli 5220-5284, print_csv 9153-9168). -W keeps kaggle's out-of-date warning
+# off stdout (kaggle/cli.py:46-50 and 78, --no-warn; kaggle_api_extended.py:9999), where it would break the listing.
+LISTED = ["ref", "title", "size", "lastUpdated", "downloadCount", "voteCount", "usabilityRating"]
+NO_DATASETS = "No datasets found"
+NEXT_PAGE = "Next Page Token = "
+MOST_PAGES = 50  # 1,000 datasets at kaggle's 20 a page; a listing that has not ended by then stops the run
+# After a create or a new version Kaggle needs a little while before the page can be read (a 403 on the download,
+# seen 30 Nov 2026), so the page update waits until `datasets status` says `ready`, asking every 15 seconds for at
+# most 30 minutes (L3 card, L3.8). The pinned kaggle prints the status name in lower case and nothing else
+# (kaggle_api_extended.py:5604; kaggle/cli.py:120, no newline). Its values are kagglesdk's DatabundleVersionStatus
+# (kagglesdk/datasets/types/dataset_enums.py): these mean "still being processed"; `failed`, `deleted` and anything
+# else stop at once. The 403 Kaggle gives while a new dataset is not yet visible (L3 card, L3.6) means "keep waiting".
+READY = "ready"
+PROCESSING = {"not_yet_persisted", "blobs_received", "blobs_decompressed", "blobs_copied_to_sds",
+              "individual_blobs_compressed", "reprocessing"}
+# The 403 as kaggle 2.2.5 prints it: the HTTP error, a blank line, then the whole 403 hint (kaggle_api_extended.py:
+# _HTTP_ERROR_HINTS 1025-1030 and format_http_error 1040-1047); seen on Kaggle 30 Nov 2026 (L3 card, L3.8; L3.2 review,
+# sixth look). Blank lines and the hint's indent are ignored, as the lines are compared stripped.
+NOT_YET_VISIBLE = "403 Client Error: Forbidden for url:"
+HINT_403 = ["You don't have access to this resource.",
+            "If this is a competition, you may need to accept its rules first at",
+            "https://www.kaggle.com/competitions/<competition>/rules"]
+ASK_EVERY, WAIT_AT_MOST = 15, 30 * 60  # seconds
+sleep, clock = time.sleep, time.monotonic  # module names, so a test can wait without sleeping
 # with either set, kaggle prints every request with its sign-in header, so they are removed from its environment
 # (L3 card, L3.5, notes; kaggle_api_extended.py:1178, kagglesdk/kaggle_http_client.py:142-148)
 LOUD = ("VERBOSE", "VERBOSE_OUTPUT")
@@ -85,9 +113,14 @@ def many(n, one, more):
 def decide(fresh, published):
     """(outcome, what is done, why, the version note) from the fresh and the published counts files."""
     if published is None:
-        return "new", "create it on Kaggle, private", "not published from here before", None
+        # create ignores the Sources line and the update frequency, so the page update follows it (L3 card, L3.7)
+        return "new", "create it on Kaggle, private, then the page update", "not published from here before", None
     if not isinstance(published.get("match_ids"), list):
         return "refused", "nothing is published", "the published counts file has no `match_ids` list", None
+    if not all(isinstance(i, str) for i in published["match_ids"]):
+        # a hand-edited file with numbers for ids would otherwise end in a traceback (L3 card, leftovers before L3.6)
+        return "refused", "nothing is published", "the published counts file's `match_ids` holds something that is " \
+            "not text: write every id in quotes, as `make pages` does", None
     # never shrink: no published match may disappear, instead of comparing counts, because one match lost and one
     # gained keeps the count (docs/DESIGN.md, check 1; L3 card, L3.5, ruling 3)
     lost = sorted(set(published["match_ids"]) - set(fresh["match_ids"]))
@@ -96,7 +129,7 @@ def decide(fresh, published):
         gone = many(len(lost), "published match is", "published matches are")
         return "refused", "nothing is published", f"{gone} missing: {', '.join(lost[:10])}{more}", None
     if fresh["files_sha256"] != published["files_sha256"]:
-        added = fresh["matches"] - published["matches"]
+        added = len(set(fresh["match_ids"]) - set(published["match_ids"]))  # counted from the ids (L3.6 leftovers)
         note = (f"{many(added, 'new match', 'new matches')}, up to {fresh['last_date']}" if added else
                 "corrections to existing matches")
         # a version does not carry the title, so a changed page follows it (L3 card, L3.2 Rulings after the build)
@@ -109,13 +142,14 @@ def decide(fresh, published):
     return "unchanged", "skip", "the same data and page as published", None
 
 
-def run_kaggle(exe, args, capture_errors=False):
-    """Run `kaggle <args>` as a program (no shell); its output goes to the terminal too. Return (exit code, output)."""
+def run_kaggle(exe, args, capture_errors=False, echo=True):
+    """Run `kaggle <args>` as a program (no shell); its output goes to the terminal too, unless `echo` is off. Return
+    (exit code, output); the output holds stderr only with `capture_errors`."""
     quiet = {k: v for k, v in os.environ.items() if k not in LOUD}
     r = subprocess.run([exe] + args, stdout=subprocess.PIPE, stderr=subprocess.PIPE if capture_errors else None,
                        text=True, env=quiet)
     out = (r.stdout or "") + (r.stderr or "")
-    if out.strip():
+    if echo and out.strip():
         print("  " + out.strip().replace("\n", "\n  "))
     return r.returncode, out
 
@@ -125,16 +159,27 @@ def printed(out, line):
     return any(x.strip().startswith(line) for x in out.splitlines())
 
 
-def on_kaggle(exe, ref, key):
-    """For a dataset with no published counts file: None if Kaggle says it is not there, else why it is refused or
-    why the run stops (L3 card, L3.5, rulings 2 and 5)."""
-    code, out = run_kaggle(exe, ["datasets", "status", ref], capture_errors=True)
-    if code == 0:
-        # without the counts file nothing proves the dataset has not shrunk (L3 card, L3.5, ruling 2)
-        return f"{ref} is on Kaggle, but manifests/{key}.json is not here: restore manifests/{key}.json from git"
-    if not printed(out, NOT_FOUND):
-        return f"`kaggle datasets status {ref}` failed (exit {code}) and did not say the dataset is not there"
-    return None
+def my_datasets(exe):
+    """Every <owner>/<slug> in the signed-in owner's own Kaggle list, read page by page until an empty one; or (None,
+    why) when the listing failed or does not look like one, which stops the run (L3 card, L3.6). The list is not
+    printed: it may hold the owner's private datasets."""
+    refs = set()
+    for page in range(1, MOST_PAGES + 1):
+        code, out = run_kaggle(exe, ["-W", "datasets", "list", "--mine", "--csv", "-p", str(page)], echo=False)
+        lines = out.splitlines()
+        if lines and lines[0].startswith(NEXT_PAGE):
+            lines = lines[1:]
+        if code == 0 and lines == [NO_DATASETS]:
+            return refs, None
+        rows = list(csv.reader(lines))
+        found = [r[0] for r in rows[1:] if len(r) == len(LISTED) and r[0].count("/") == 1]
+        if code != 0 or not rows or rows[0] != LISTED or not found or len(found) != len(rows) - 1:
+            print("  " + out.strip().replace("\n", "\n  "))
+            return None, f"`kaggle datasets list --mine --csv -p {page}` failed (exit {code}) or did not print a list"
+        if refs & set(found) or len(set(found)) != len(found):
+            return None, f"`kaggle datasets list --mine --csv -p {page}` repeated a dataset of an earlier page"
+        refs |= set(found)
+    return None, f"`kaggle datasets list --mine --csv` had not ended after {MOST_PAGES} pages"
 
 
 def send_data(exe, outcome, folder, note):
@@ -184,6 +229,17 @@ def privacy_of(code, path, ref):
     return info["isPrivate"], None
 
 
+def licences_of(path):
+    """The licences exactly as the downloaded page reports them, or None when it reports none. Kaggle's page update
+    accepts only its own spelling (`ODC Attribution License (ODC-By)`), and create only the short one our page
+    carries, so the update sends Kaggle's back (L3 card, L3.7)."""
+    licences = read_json(path)["info"].get("licenses")
+    if isinstance(licences, list) and licences and all(
+            isinstance(x, dict) and isinstance(x.get("name"), str) and x["name"].strip() for x in licences):
+        return [{"name": x["name"]} for x in licences]
+    return None
+
+
 def version_problem(exe):
     """None when the installed kaggle is the version pinned in requirements-publish.txt, else what is wrong. What this
     script reads from kaggle's output and files was read from that version's source, so every send needs it (L3 card,
@@ -199,11 +255,41 @@ def version_problem(exe):
     return None
 
 
-def update_page(exe, ref, folder):
+def wait_until_ready(exe, ref):
+    """None once `kaggle datasets status <ref>` says `ready`; else why the page update must not start (L3 card,
+    L3.8)."""
+    start = clock()
+    while True:
+        # -W keeps kaggle's out-of-date warning off stdout, as for the list (L3.2 review, sixth look)
+        code, out = run_kaggle(exe, ["-W", "datasets", "status", ref], capture_errors=True, echo=False)
+        lines = [x.strip() for x in out.splitlines() if x.strip()]
+        if code == 0 and lines == [READY]:
+            return None
+        waiting = (code == 0 and len(lines) == 1 and lines[0] in PROCESSING) or \
+            (len(lines) == 4 and lines[0].startswith(NOT_YET_VISIBLE) and lines[1:] == HINT_403)
+        said = " / ".join(lines) or "nothing"
+        if not waiting:
+            return f"`kaggle datasets status {ref}` said {said!r} (exit {code})"
+        if clock() - start >= WAIT_AT_MOST:
+            return f"{ref} was still not ready after {WAIT_AT_MOST // 60} minutes (last: {said!r})"
+        print(f"  {ref} is not ready yet ({lines[0][:60]}); asking again in {ASK_EVERY} seconds")
+        sleep(ASK_EVERY)
+
+
+def ready(exe, ref):
+    """True once Kaggle has finished the data just sent; else says why and returns False (L3 card, L3.8)."""
+    problem = wait_until_ready(exe, ref)
+    if problem:
+        print(f"  {problem}, so the page was not sent")
+    return problem is None
+
+
+def update_page(exe, ref, folder, just_created=False):
     """Send the page with `metadata --update` without changing who can see the dataset; return True on success.
     kaggle sends "not private" unless the page file says `isPrivate`, so the current value is read from Kaggle and
     sent back; if it cannot be read, nothing is sent (L3 card, L3.2 Rulings after the build). Both files are in a
-    temp folder: the page in out/ and its fingerprint stay without `isPrivate`."""
+    temp folder: the page in out/ and its fingerprint stay without `isPrivate`. `just_created`: the dataset was
+    created private in this run, so only `isPrivate: true` is accepted."""
     with tempfile.TemporaryDirectory() as tmp:
         current, ours = os.path.join(tmp, "current"), os.path.join(tmp, "ours")
         code, _ = run_kaggle(exe, ["datasets", "metadata", ref, "-p", current], capture_errors=True)
@@ -211,8 +297,18 @@ def update_page(exe, ref, folder):
         if private is None:
             print(f"  could not read from Kaggle whether {ref} is private: {why}, so the page was not sent")
             return False
+        if just_created and private is not True:
+            # Kaggle has just said it created the dataset private, so a missing or false value is not read as
+            # public here (L3 card, L3.7, from the fourth look)
+            print(f"  {ref} was just created private, but its downloaded page does not say `isPrivate: true`, so the "
+                  f"page was not sent")
+            return False
+        licences = licences_of(os.path.join(current, METADATA))
+        if licences is None:
+            print(f"  the downloaded page of {ref} has no licence, so the page was not sent")
+            return False
         page = read_json(os.path.join(folder, METADATA))
-        page["isPrivate"] = private
+        page["isPrivate"], page["licenses"] = private, licences
         kaggle_page.write_json(os.path.join(ours, METADATA), page)
         code, out = run_kaggle(exe, ["datasets", "metadata", ref, "-p", ours, "--update"])
         return code == 0 and printed(out, UPDATED)
@@ -286,11 +382,17 @@ def main(out_root, only=None, dry_run=False, datasets_path=kaggle_page.DATASETS,
     problem = version_problem(exe)
     if problem:
         sys.exit(f"{problem}. Nothing was published.")
-    # every new dataset is looked up before the first send, so one that is already on Kaggle stops the whole run
-    for _, _, key, outcome, _, _, _, _, _ in todo:
-        problem = on_kaggle(exe, f"{owner}/{cfg[key]['kaggle']}", key) if outcome == "new" else None
+    # the owner's list is read once, before the first send, so a new dataset that is already on Kaggle stops the whole
+    # run: without its counts file nothing proves it has not shrunk (L3 card, L3.5, ruling 2; L3.6)
+    if any(p[3] == "new" for p in todo):
+        listed, problem = my_datasets(exe)
         if problem:
-            sys.exit(f"{cfg[key]['title']} ({key}): refused — {problem}. Nothing was published.")
+            sys.exit(f"{problem}. Nothing was published.")
+        for _, _, key, outcome, _, _, _, _, _ in todo:
+            ref = f"{owner}/{cfg[key]['kaggle']}"
+            if outcome == "new" and ref in listed:
+                sys.exit(f"{cfg[key]['title']} ({key}): refused — {ref} is on Kaggle, but manifests/{key}.json is "
+                         f"not here: restore manifests/{key}.json from git. Nothing was published.")
     for _, _, key, outcome, _, _, note, fresh, published in todo:
         name, folder, ref = f"{cfg[key]['title']} ({key})", os.path.join(out_root, key), f"{owner}/{cfg[key]['kaggle']}"
         saved = os.path.join(published_root, f"{key}.json")
@@ -304,16 +406,21 @@ def main(out_root, only=None, dry_run=False, datasets_path=kaggle_page.DATASETS,
                      f"datasets after it were not sent.")
         os.makedirs(published_root, exist_ok=True)
         old_page = (published or {}).get("page_sha256")
-        if outcome == "changed" and fresh.get("page_sha256") != old_page and not update_page(exe, ref, folder):
-            # the data went, the page did not: keep the old page fingerprint so the next run sends only the page
-            # (L3 card, L3.2 Rulings after the build)
+        if outcome != "page changed":
+            # The data went: its counts file is written now, with the old page fingerprint (none after a create), so a
+            # run cut off before the page update leaves a dataset the next run can finish (L3 card, L3.7, from the
+            # fourth look). After a version (whose title does not change) and after a create (which ignores the
+            # Sources line and the update frequency) the page update follows (L3.2 Rulings after the build; L3.7).
             kept = {k: v for k, v in fresh.items() if k != "page_sha256"}
             if old_page is not None:
                 kept["page_sha256"] = old_page
             kaggle_page.write_json(saved, kept)
-            sys.exit(f"{name}: the new version was sent, but the page update failed. manifests/{key}.json now holds "
-                     f"the new data with the old page fingerprint, so the next run sends only the page. Stopped "
-                     f"here; the datasets after it were not sent.")
+        if outcome != "page changed" and fresh.get("page_sha256") != old_page and \
+                not (ready(exe, ref) and update_page(exe, ref, folder, just_created=outcome == "new")):
+            went = "the dataset was created" if outcome == "new" else "the new version was sent"
+            old = "no page fingerprint" if old_page is None else "the old page fingerprint"
+            sys.exit(f"{name}: {went}, but the page update failed. manifests/{key}.json now holds the new data with "
+                     f"{old}, so the next run sends only the page. Stopped here; the datasets after it were not sent.")
         shutil.copyfile(os.path.join(out_root, "manifests", f"{key}.json"), saved)
         print(f"{name}: done; manifests/{key}.json updated")
 
