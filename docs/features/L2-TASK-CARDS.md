@@ -6,6 +6,7 @@ Starts only after L1 is saved. One lane, one builder at a time.
 ## §1 Order
 
 - **L2.1** — the three flagship tables as CSV, with their checks and tests
+- **L2.3** — fix round from `docs/reviews/L2.1-REVIEW.md` (built before L2.2)
 - **L2.2** — the same files as Parquet
 
 ## L2.1 — every match, every innings and every ball, in one build
@@ -69,4 +70,68 @@ Starts only after L1 is saved. One lane, one builder at a time.
 - **Done when:** every CSV in `out/all/` has a Parquet twin with the same rows and columns; `ball` reads
   back as text (`19.10` stays `19.10`); `make test` passes with DuckDB installed and the Parquet tests skip
   with a clear reason when it is not.
+- **Verify:** `make test && make parquet && make check`
+
+## L2.3 — fix round: the innings checks stand on their own
+
+- **Lane:** main · **Colour:** 🟡 · **Model · effort:** `sonnet` · `high`
+- **Owns:** `check_built.py`, `tests/**`, `README.md`
+- **Read first:** `AGENTS.md`, `docs/reviews/L2.1-REVIEW.md` (findings and its mutation table), the L2.1 card
+  above, then `check_built.py`, `build_all_cricket.py` (read only: the review found its output correct on
+  every match; do not change it or `build_league.py`) and `tests/test_all_cricket.py`.
+- **Build** (governor's rulings on the L2.1 review, 30 Nov 2026):
+  - **Finding 1:** the check keeps its own written-out list of dismissal kinds that are not wickets
+    *instead of importing the builder's, because a check that shares the builder's list cannot catch the
+    builder's mistake*. Add a real fixture from `raw/` with a `retired not out` and pin its innings row by
+    hand. The review's mutation 7 must then fail a test and fail the real check.
+  - **Finding 2:** the allowance for more wickets than the ball file shows applies only to innings named in
+    a short written-out list in the check (today one: match 1483765, the innings with ten retired out on one
+    ball; confirm which innings), each with a comment saying why, *instead of every innings that has a
+    two-dismissal ball, because that let a too-high value pass in 17 innings*. Add a test that a too-high
+    `wickets` fails in an innings with a two-dismissal ball that is not on the list. Mutation 8 must fail.
+  - **Finding 7:** the check also compares each innings row's `balls` and `legal_balls` with the ball
+    files, in the same pass and with flat memory. Mutation 9 must then fail the real check too.
+  - **Finding 9:** the retired-hurt test pins its expected number by hand.
+  - **Findings 3, 4, 8, `README.md` notes only:** `defended` means "won by runs", including 154 matches
+    where the side batting second won by runs on a rain rule; `result_type` is blank for 6 matches with a
+    winner and no margin (awarded, or decided on wickets lost); 85 limited-overs innings have one or two
+    more legal balls than their overs allow because Cricsheet marks an over as miscounted; one super-over
+    innings has 3 wickets. Give counts as "about" or "as of 30 Nov 2026", since they move.
+  - Findings 5 and 6: no change (6 is handled by the publish step).
+- **Done when:**
+  1. `make test` passes; no existing test deleted, weakened or skipped.
+  2. The review's mutations 7 and 8 each fail a test; mutations 7 and 9 each fail the real check (try them
+     in a temp copy of the repository and of a small built set; list results in the note).
+  3. `make check` still passes on `out/all/` and the four leagues, in about the same time and memory.
+  4. `build_all_cricket.py`, `build_league.py`, `datasets.toml` and `Makefile` are unchanged.
+- **Verify:** `make test && make check`
+
+## L2.4 — fix round: a stale or mistyped Parquet file cannot pass
+
+- **Lane:** main · **Colour:** 🟡 · **Model · effort:** `sonnet` · `high`
+- **Owns:** `to_parquet.py`, `check_built.py`, `tests/**`, `README.md`
+- **Read first:** `docs/reviews/L2.2-REVIEW.md`, and the section appended to `docs/reviews/L2.1-REVIEW.md`.
+- **Build** (governor's rulings, 30 Nov 2026):
+  - **Finding 1:** when Parquet files exist, the check compares every value of every column with the CSV
+    (CSV read as text; Parquet cast back to the CSV's spelling) *instead of a recorded hash or file time,
+    because comparing the values proves the thing itself and needs no state*. A stale or edited file fails
+    with the table and column named. Keep DuckDB's memory capped; report the added time.
+  - **Finding 2:** `to_parquet.py` has its own written-out type for every column of every table, text
+    columns included. A CSV column it does not name, or a named column the CSV lacks, stops the run with the
+    column named *instead of defaulting to text, because a new count column would silently ship as text*.
+    A test adds a column to a temp CSV and expects the stop.
+  - **Finding 4:** convert every table to its `.tmp` file first and rename them all only when every table
+    has succeeded; remove leftover `.tmp` files at the start of a run. A run that stops partway leaves the
+    previous set whole.
+  - **Finding 7 (L2.3 note):** the check keeps a written-out list of every dismissal kind it knows (the 14 in
+    the raw files today, confirmed by a scan) and fails on a kind it has never seen, naming it *instead of
+    counting an unknown kind as a wicket without a word*.
+  - Findings 3, 5, 6, 8: no change (3 is the publish step's job: it must require the Parquet files).
+- **Done when:**
+  1. `make test` passes with DuckDB and, with DuckDB hidden, skips only Parquet tests; nothing deleted,
+     weakened or skipped otherwise.
+  2. Editing a name in a built CSV without rerunning `make parquet` makes the check fail (a test, on a temp
+     fixture build).
+  3. `make parquet && make check` passes on `out/all/`; the note gives both times.
+  4. `build_league.py`, `build_all_cricket.py`, `datasets.toml`, `Makefile` are unchanged.
 - **Verify:** `make test && make parquet && make check`

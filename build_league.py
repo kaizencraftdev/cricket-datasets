@@ -41,11 +41,17 @@ def fielder_text(fielders):
     return " / ".join(names)
 
 
+def bowling_team(i, bat):
+    return i["teams"][1] if i["teams"][0] == bat else i["teams"][0]
+
+
 def info_row(mid, i):
     o, off = i.get("outcome", {}), i.get("officials", {})
+    ev = i.get("event", {})  # 89 matches have no competition at all: blank event (L2 card, L2.1)
     by = o.get("by", {})
     wk, rn = by.get("wickets", 0), by.get("runs", 0)
-    result_type = "defended" if rn else "chased" if wk else o.get("result", "")
+    # a win by an innings says so instead of `defended` (docs/DESIGN.md, flagship; L1.1 review finding 5)
+    result_type = "innings" if by.get("innings") else "defended" if rn else "chased" if wk else o.get("result", "")
     dates = i["dates"]
     return {
         "match_id": mid, "season": i["season"], "date": dates[0], "city": i.get("city", ""),
@@ -54,13 +60,16 @@ def info_row(mid, i):
         "player_of_match": first(i.get("player_of_match")), "winner": o.get("winner", ""),
         "winner_wickets": wk, "winner_runs": rn, "outcome": o.get("result", ""),
         "result_type": result_type, "results": rn or wk, "gender": i.get("gender", ""),
-        "event": i["event"]["name"], "match_number": i["event"].get("match_number", ""),
+        "event": ev.get("name", ""), "match_number": ev.get("match_number", ""),
         "umpire1": first(off.get("umpires")), "umpire2": first(off.get("umpires"), 1),
         "reserve_umpire": first(off.get("reserve_umpires")), "tv_umpire": first(off.get("tv_umpires")),
-        "match_referee": first(off.get("match_referees")), "eliminator": o.get("eliminator", ""),
-        "method": o.get("method", ""), "date_1": dates[1].replace("-", "/") if len(dates) > 1 else "",
+        # a bowl-out winner goes where a super-over winner goes, the method saying which it was, instead of a
+        # plain tie (L2 card, L2.1; docs/DESIGN.md, Known gaps). Cricsheet: outcome.bowl_out is the winner's name
+        "match_referee": first(off.get("match_referees")), "eliminator": o.get("eliminator", o.get("bowl_out", "")),
+        "method": "bowl out" if "bowl_out" in o else o.get("method", ""),
+        "date_1": dates[1].replace("-", "/") if len(dates) > 1 else "",
         "match_type": i["match_type"], "balls_per_over": i["balls_per_over"],
-        "stage": i["event"].get("stage", ""),
+        "stage": ev.get("stage", ""),
     }
 
 
@@ -69,7 +78,7 @@ def ball_rows(mid, d):
     ids = i["registry"]["people"]
     for n, inn in enumerate(d.get("innings", []), start=1):
         bat = inn["team"]
-        bowl = i["teams"][1] if i["teams"][0] == bat else i["teams"][0]
+        bowl = bowling_team(i, bat)
         for ov in inn.get("overs", []):
             for k, dl in enumerate(ov["deliveries"], start=1):
                 ex, w = dl.get("extras", {}), dl.get("wickets", [])
@@ -107,8 +116,12 @@ def read_matches(src, events):
             matches.append((os.path.basename(f)[:-5], d))
     if not matches:
         sys.exit(f"no matches found for {events}")
-    matches.sort(key=lambda m: (m[1]["info"]["dates"][0], int(m[0]) if m[0].isdigit() else 0, m[0]))
+    matches.sort(key=lambda m: match_order(m[0], m[1]["info"]))
     return matches
+
+
+def match_order(mid, i):
+    return (i["dates"][0], int(mid) if mid.isdigit() else 0, mid)
 
 
 def write_league(matches, out, prefix):
