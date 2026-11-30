@@ -270,3 +270,23 @@ def test_command_exits_non_zero_on_each_broken_case(wpl_league, tmp_path, break_
     break_it(tmp_path / "out" / "wpl", info, balls)
     r = run_script("check_built.py", str(tmp_path / "out"), "wpl")
     assert r.returncode != 0 and "FAIL" in r.stdout
+
+
+def test_the_all_cricket_entry_is_not_checked_as_a_league(tmp_path, monkeypatch, capsys):
+    """`make check` would fail on the all-cricket entry, looking for league files in out/all/."""
+    import build_league
+    from conftest import FIXTURES
+    toml = tmp_path / "datasets.toml"
+    toml.write_text('[wpl]\nprefix = "wpl"\nkaggle = "a"\ntitle = "A"\ncompetitions = ["Women\'s Premier League"]\n'
+                    '[all]\nkaggle = "cricket-complete-dataset"\ntitle = "Cricket Complete Dataset"\n',
+                    encoding="utf-8")
+    out = tmp_path / "out"
+    build_league.build_all(FIXTURES, str(out), datasets_path=str(toml))
+    monkeypatch.setattr(check_built, "load_datasets", lambda: build_league.load_datasets(str(toml)))
+    capsys.readouterr()  # drop the build's own lines
+    with pytest.raises(SystemExit) as e:
+        check_built.main(str(out))
+    printed = capsys.readouterr().out
+    assert e.value.code == 0, printed
+    assert printed.splitlines()[0].startswith("wpl: matches=2 ") and printed.splitlines()[0].endswith(" ok")
+    assert "all: not built" in printed and "all: FAIL" not in printed

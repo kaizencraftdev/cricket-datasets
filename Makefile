@@ -1,4 +1,4 @@
-.PHONY: fetch build build-all parquet check test
+.PHONY: fetch build build-all parquet pages check test
 
 # Download Cricsheet's full set into raw/
 fetch:
@@ -15,6 +15,11 @@ build-all:
 # Write a Parquet file beside every CSV in out/all/ (needs DuckDB: python3 -m pip install -r requirements.txt)
 parquet:
 	python3 to_parquet.py out/all
+
+# Write each built dataset's Kaggle page, out/<key>/dataset-metadata.json, and its counts, out/manifests/<key>.json
+# (needs KAGGLE_USERNAME in the environment; nothing is uploaded)
+pages:
+	python3 kaggle_page.py out
 
 # Quality checks on what was built (all leagues and out/all/, or LEAGUE=wpl, or LEAGUE=all for out/all/ only)
 check:

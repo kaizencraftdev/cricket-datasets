@@ -16,6 +16,7 @@ make build-all             # build the all-cricket dataset into out/all/ (about 
 make parquet              # write a Parquet file beside every CSV in out/all/ (needs DuckDB, see below)
 make check                 # quality checks on what was built; non-zero exit if any fail (see below)
 make check LEAGUE=all      # or only out/all/
+KAGGLE_USERNAME=<name> make pages   # write each built dataset's Kaggle page and counts file (see below)
 make test                  # the tests (no network; needs pytest)
 ```
 
@@ -40,7 +41,32 @@ Building the CSVs uses only the Python standard library (Python 3.11 or newer). 
 tests of the Parquet files are skipped when DuckDB is not installed.
 
 To add a league, add one entry to `datasets.toml`: a short key, the file prefix, the Kaggle link name (no years in
-it), the page title, and the competition names Cricsheet uses for it.
+it), the page title, and the competition names Cricsheet uses for it. The last entry, `[all]`, is the all-cricket
+dataset's Kaggle link name and page title; it has no competition names, so `make build` and `make check` skip it.
+
+## The Kaggle pages
+
+`make pages` writes, for every dataset in `datasets.toml` that has been built, its Kaggle page as
+`out/<key>/dataset-metadata.json`. The page has the title (the page title and the first and last year), a subtitle
+with the match and delivery counts, the description (what is in it, matches per season, or per year for the
+all-cricket set, a table of every column and its meaning, good to know, source and licence), a description of every
+file and every column in file order (the Parquet files too), the licence `ODC-BY-1.0` and the tags. It also writes the
+dataset's counts to `out/manifests/<key>.json`: matches, deliveries, first and last date, a SHA-256 fingerprint of
+the match ids, and the rows and SHA-256 of every CSV. Only the CSVs are fingerprinted, because Parquet files with the
+same values come out slightly different from run to run, and `make check` proves the Parquet files hold the CSVs'
+values. The counts file sits outside the dataset's folder because Kaggle uploads every file in that folder as data.
+Every count and table is read from the built files, and the same files always give the same output, byte for byte.
+Column meanings that list values (`stage`, `method`, `match_type`, ...) list only the values in that dataset, and a
+Good-to-know note appears only where that dataset's files show it, with its count. A league's penalty-run note is
+counted from the all-cricket innings file when `out/all/` is built. It takes about 12 seconds for all five
+datasets, and nothing is uploaded and no network is used.
+
+The Kaggle owner name comes from the `KAGGLE_USERNAME` environment variable and goes only into the page's `id`
+(`<owner>/<link name>`) and the league pages' link to the all-cricket dataset; `make pages` stops if it is not set or
+is not a Kaggle name (letters, digits and hyphens).
+The all-cricket dataset needs its Parquet files (`make parquet`) first. A page whose title, subtitle or link name is
+outside Kaggle's limits (6 to 50, 20 to 80 and 3 to 50 characters) stops the run, and so do two entries with the same
+Kaggle link name and a `method` value that `kaggle_page.py` has no meaning for (add it to `METHODS` first).
 
 ## The all-cricket dataset
 

@@ -47,3 +47,15 @@ def test_each_league_holds_only_its_own_matches(tmp_path):
     # and no match is in two leagues
     all_ids = [r["match_id"] for key in EXPECTED for r in read_csv(out / key / f"{key}_match_info_data.csv")]
     assert len(all_ids) == len(set(all_ids))
+
+
+ALL_ENTRY = '[all]\nkaggle = "cricket-complete-dataset"\ntitle = "Cricket Complete Dataset"\n'
+
+
+def test_the_all_cricket_entry_is_not_built_as_a_league(tmp_path):
+    """`make build` would stop on the all-cricket entry (it has no competitions) or write a league over out/all/."""
+    toml = tmp_path / "datasets.toml"
+    toml.write_text(TOML + ALL_ENTRY, encoding="utf-8")
+    out = tmp_path / "out"
+    build_league.build_all(FIXTURES, str(out), datasets_path=str(toml))
+    assert sorted(os.listdir(out)) == sorted(EXPECTED)
