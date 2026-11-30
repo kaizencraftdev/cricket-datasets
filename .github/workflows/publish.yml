@@ -1,0 +1,189 @@
+# The weekly run: download Cricsheet, rebuild and check every dataset, and send what changed to Kaggle, private.
+# A red zone: it runs unattended with the owner's Kaggle key. Decisions: docs/features/L4-TASK-CARDS.md (Decisions,
+# 1 Dec 2026) and cards L4.1 and L4.3. Schedules run only from the default branch, so nothing here is live until it
+# is on main.
+name: publish
+
+on:
+  schedule:
+    # every Monday at 03:17 UTC, instead of daily (L4 card, Decisions: When), off the top of the hour, where GitHub
+    # delays or drops scheduled runs under load (card L4.3, notes)
+    - cron: "17 3 * * 1"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Dry run: say what would be sent to Kaggle, and send nothing"
+        type: boolean
+        default: false
+
+# One run at a time: a run started while another is going waits, and the one going is never cancelled, because
+# cutting off an upload can leave Kaggle with data whose counts file was never saved (card L4.1)
+concurrency:
+  group: publish
+  cancel-in-progress: false
+
+# only to push the changed counts files (card L4.1)
+permissions:
+  contents: write
+
+defaults:
+  run:
+    shell: bash  # named, so every script runs with -e and pipefail: a failed publish fails its step (card L4.3, 1)
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    # a backstop: everything before the publish step takes about 20 minutes, and the publish step has its own limit
+    timeout-minutes: 300
+    steps:
+      - name: A real run starts only from main
+        # a real run elsewhere would publish code that is not on main and leave main's counts files stale; a dry
+        # run may start from any branch (card L4.3, 3)
+        if: ${{ !inputs.dry_run && github.ref != 'refs/heads/main' }}
+        run: |
+          echo "::error::A real run must start from main; tick dry_run to try another branch"
+          exit 1
+
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          # the newest commit of the branch the run was started on, not the commit of the event, so a re-run or a
+          # run that waited starts from the newest counts files (card L4.3, 2)
+          ref: ${{ github.ref }}
+          # no push token on disk while the build and the Kaggle tool run; the last step gets it for its push only
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.13"
+
+      - name: Install DuckDB, the Kaggle tool and pytest
+        # every package, the ones they pull in too, pinned with its hashes (card L4.3, 4); wheels only, so pip never
+        # builds from a source package with build tools that are not hash-checked (L4.1 review, second look, note 3)
+        run: |
+          python3 -m pip install --require-hashes --only-binary=:all: -r requirements-publish.lock
+
+      - name: Download Cricsheet
+        run: make fetch
+
+      - name: Build the league datasets
+        run: make build
+
+      - name: Build the all-cricket dataset
+        run: make build-all
+
+      - name: Write the Parquet files
+        run: make parquet
+
+      - name: Run the tests
+        run: make test
+
+      - name: Dry run (what would be sent, and why)
+        env:
+          # the Kaggle owner name only, for the page ids; it is a name, not the key, and the dry run contacts nothing
+          KAGGLE_USERNAME: ${{ secrets.KAGGLE_USERNAME }}
+        run: |
+          : "${KAGGLE_USERNAME:?the KAGGLE_USERNAME repo secret is not set}"
+          status=0
+          make publish-dry 2>&1 | tee "$RUNNER_TEMP/publish-dry.txt" || status=$?
+          {
+            echo "### Dry run (exit $status)"
+            echo '```'
+            # the owner name is a repo secret: the log masks it, and the summary says <owner> instead
+            sed "s/$KAGGLE_USERNAME/<owner>/gI" "$RUNNER_TEMP/publish-dry.txt"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+
+      - name: Check the Kaggle sign-in
+        # A real run only: proves the secrets sign in even in a week with nothing to send, when `make publish` never
+        # runs kaggle (governor's ruling on L4.1, 1 Dec 2026). The owner's list may name private datasets, so none of
+        # its output reaches the log or the summary. A bad key makes kaggle print its sign-in help on stdout and
+        # exit 1 (kaggle/cli.py:88-90 and 123-124); kaggle can also exit 0 after a failure (cli.py:103-105), so the
+        # first line must be the list's own: an optional "Next Page Token = ..." line, then the CSV header or "No
+        # datasets found" (kaggle_api_extended.py:5275-5286, 9153-9168; csv ends the header with \r).
+        if: ${{ !inputs.dry_run }}
+        env:
+          KAGGLE_USERNAME: ${{ secrets.KAGGLE_USERNAME }}
+          KAGGLE_KEY: ${{ secrets.KAGGLE_KEY }}
+        run: |
+          fail() { echo "::error::Kaggle sign-in failed: check the KAGGLE_USERNAME and KAGGLE_KEY secrets"; exit 1; }
+          [ -n "$KAGGLE_USERNAME" ] && [ -n "$KAGGLE_KEY" ] || fail
+          out=$(env -u VERBOSE -u VERBOSE_OUTPUT kaggle -W datasets list --mine --csv -p 1 2>/dev/null) || fail
+          first=${out%%$'\n'*}
+          if [[ $first == "Next Page Token = "* ]]; then
+            rest=${out#*$'\n'}
+            first=${rest%%$'\n'*}
+          fi
+          first=${first%$'\r'}
+          [ "$first" = "ref,title,size,lastUpdated,downloadCount,voteCount,usabilityRating" ] \
+            || [ "$first" = "No datasets found" ] || fail
+
+      - name: Publish to Kaggle
+        id: publish
+        # skipped when the dry-run switch is on; a scheduled run has no switch, so it publishes (card L4.1)
+        if: ${{ !inputs.dry_run }}
+        # five datasets, each with an upload and up to 30 minutes of waiting for Kaggle, fit in well under this
+        timeout-minutes: 240
+        env:
+          # the Kaggle secrets are given to this step and the sign-in check only (L4 card, Decisions: Sign-in)
+          KAGGLE_USERNAME: ${{ secrets.KAGGLE_USERNAME }}
+          KAGGLE_KEY: ${{ secrets.KAGGLE_KEY }}
+          PYTHONUNBUFFERED: "1"  # the log shows each line as it happens, in order, during a long upload
+        run: |
+          : "${KAGGLE_USERNAME:?the KAGGLE_USERNAME repo secret is not set}"
+          status=0
+          make publish 2>&1 | tee "$RUNNER_TEMP/publish.txt" || status=$?
+          {
+            echo "### Publish (exit $status)"
+            echo '```'
+            # kaggle's upload progress bar redraws one line with \r; the summary keeps only its last drawing (card
+            # L4.3, notes). The owner name is a repo secret: the log masks it, and the summary says <owner> instead
+            sed -e 's/.*\r//' -e "s/$KAGGLE_USERNAME/<owner>/gI" "$RUNNER_TEMP/publish.txt"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+
+      - name: Keep the counts files with the run
+        # in case the push below fails: the run's page then still holds them for 30 days (card L4.3, notes)
+        if: ${{ always() && !inputs.dry_run && (steps.publish.outcome == 'success' || steps.publish.outcome == 'failure' || steps.publish.outcome == 'cancelled') }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: counts-files
+          path: manifests/*.json
+          retention-days: 30
+          # a re-run uploads them again; the newest are the right ones to keep (L4.1 review, second look, note 4)
+          overwrite: true
+
+      - name: Save the new counts files
+        # After a publish step that ran, whether it succeeded, failed or was cut off, because a failed publish can
+        # still have saved a first-step counts file, and losing it would strand that dataset (card L4.1). Never on a
+        # dry run, which skips the publish step. The counts go straight to main, the only branch a real run starts
+        # from, as the bot (L4 card, Decisions: Where the counts go; card L4.3, 3).
+        if: ${{ always() && !inputs.dry_run && (steps.publish.outcome == 'success' || steps.publish.outcome == 'failure' || steps.publish.outcome == 'cancelled') }}
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          BRANCH: ${{ github.ref_name }}
+        run: |
+          git add -- 'manifests/*.json'
+          if git diff --cached --quiet; then
+            echo "No counts file changed; nothing to commit." | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          names=$(git diff --cached --name-only | sed -e 's|^manifests/||' -e 's|\.json$||' | paste -sd, -)
+          names=${names//,/, }
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -q -m "chore(manifests): the counts Kaggle took: $names"
+          # pushed straight to the address, so the token is never written into the git config (card L4.3, notes)
+          url="https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          if ! git push "$url" "HEAD:$BRANCH"; then
+            # the branch moved during the run: rebase on it once and try again, then stop loudly
+            echo "The push was refused; rebasing on $BRANCH once and trying again."
+            if ! git pull --rebase origin "$BRANCH" || ! git push "$url" "HEAD:$BRANCH"; then
+              echo "::error::The counts files for $names were NOT saved to $BRANCH. Kaggle has the data they describe. See README, The weekly run."
+              exit 1
+            fi
+          fi
+          echo "Saved the counts files to $BRANCH: $names" | tee -a "$GITHUB_STEP_SUMMARY"

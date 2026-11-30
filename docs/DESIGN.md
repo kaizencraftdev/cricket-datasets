@@ -43,8 +43,10 @@ flowchart LR
   Cricsheet's corrections to old matches.
 - **The repo remembers the last run.** After each publish the job saves a small counts file
   per dataset (matches, balls, last match date) in `manifests/`. The next run compares
-  against it. This also gives a public history of every update, and it keeps the repo
-  active, which stops GitHub pausing the schedule after 60 quiet days.
+  against it. This also gives a public history of every update. In weeks with new
+  matches it keeps the repo active; GitHub pauses a schedule after 60 days with no activity in the repo,
+  so after a long gap with no new matches and no other commits the schedule has to be switched back on by
+  hand.
 - **Only changed datasets are pushed.** If the WPL has no new matches, it gets no new version.
 
 ## Quality checks before anything is published
