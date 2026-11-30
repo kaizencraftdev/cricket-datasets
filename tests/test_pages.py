@@ -1,0 +1,622 @@
+"""The Kaggle page and counts file of every dataset (L3.1): kaggle_page.py. Built from the fixtures in temp dirs.
+Each docstring says what a dataset user (or the publish step) would see go wrong if it failed."""
+import glob
+import hashlib
+import json
+import os
+import socket
+import subprocess
+import sys
+import tomllib
+
+import pytest
+
+import build_all_cricket
+import build_league
+import kaggle_page
+from build_all_cricket import ALL_INFO_COLS, INNINGS_COLS
+from build_league import BALL_COLS, INFO_COLS
+from conftest import FIXTURES, ROOT, fixture_json, read_csv
+from to_parquet import TABLES
+
+OWNER = "test-owner"  # a stand-in; the real name only ever comes from the environment
+KEYS = ["wpl", "bbl", "wbbl", "all"]  # the fixtures have no PSL match
+
+
+def real_datasets():
+    with open(os.path.join(ROOT, "datasets.toml"), "rb") as fh:
+        return tomllib.load(fh)
+
+
+def write_toml(path, entries):
+    """A datasets.toml with these entries; the strings are written as JSON strings, which TOML reads the same."""
+    lines = []
+    for key, entry in entries.items():
+        lines.append(f"[{key}]")
+        lines += [f"{k} = {json.dumps(v)}" for k, v in entry.items()]
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+@pytest.fixture
+def built(tmp_path, monkeypatch):
+    """Leagues and the all-cricket set built from the fixtures, with the real names from datasets.toml; return
+    (out root, the temp datasets.toml)."""
+    toml = tmp_path / "datasets.toml"
+    write_toml(toml, {k: v for k, v in real_datasets().items() if k in KEYS})
+    out = tmp_path / "out"
+    build_league.build_all(FIXTURES, str(out), datasets_path=str(toml))
+    build_all_cricket.build(FIXTURES, str(out / "all"))
+    # kaggle_page lists the Parquet files but never reads them (`make check` compares them with the CSVs), so an
+    # empty stand-in is enough here and the tests need no DuckDB
+    for path in glob.glob(str(out / "all" / "*.csv")):
+        open(path[:-4] + ".parquet", "wb").close()
+    monkeypatch.setenv("KAGGLE_USERNAME", OWNER)
+    return out, toml
+
+
+@pytest.fixture
+def pages(built):
+    out, toml = built
+    kaggle_page.main(str(out), datasets_path=str(toml))
+    return out
+
+
+def meta(out, key):
+    with open(out / key / "dataset-metadata.json", encoding="utf-8") as fh:
+        return json.load(fh)
+
+
+def counts(out, key):
+    with open(out / "manifests" / f"{key}.json", encoding="utf-8") as fh:
+        return json.load(fh)
+
+
+def columns_of(path):
+    """The builder's column list for a built file, by its name (imported from the builders, not copied)."""
+    name = os.path.basename(path).rsplit(".", 1)[0]
+    if name == "all_match_info_data":
+        return ALL_INFO_COLS
+    if name == "all_innings_data":
+        return INNINGS_COLS
+    return BALL_COLS if name.endswith("_ball_by_ball_data") else INFO_COLS
+
+
+def test_every_column_of_every_file_is_described_in_file_order(pages):
+    """A column on Kaggle would have no explanation, or the page would describe columns the file does not have."""
+    for key in KEYS:
+        m = meta(pages, key)
+        on_disk = sorted(n for n in os.listdir(pages / key) if n != "dataset-metadata.json")
+        assert sorted(r["path"] for r in m["resources"]) == on_disk, key
+        for r in m["resources"]:
+            assert r["description"].strip(), r["path"]
+            assert [f["name"] for f in r["schema"]["fields"]] == columns_of(r["path"]), r["path"]
+            for f in r["schema"]["fields"]:
+                assert f["description"].strip() and f["type"] in {"string", "integer", "datetime", "boolean"}, f
+            if r["path"].endswith(".csv"):
+                # and the file itself has exactly those columns
+                assert list(read_csv(pages / key / r["path"])[0]) == columns_of(r["path"]), r["path"]
+        for c in columns_of("all_match_info_data.csv" if key == "all" else "x_match_info_data.csv"):
+            assert f"| `{c}` |" in m["description"], (key, c)
+
+
+def test_all_cricket_lists_every_csv_and_its_parquet_twin(pages):
+    """Kaggle would get no description for the Parquet files, so they would show as unexplained tables."""
+    paths = [r["path"] for r in meta(pages, "all")["resources"]]
+    csvs = [p for p in paths if p.endswith(".csv")]
+    assert paths == csvs + [p[:-4] + ".parquet" for p in csvs]
+    assert csvs[:2] == ["all_match_info_data.csv", "all_innings_data.csv"]
+    assert len(csvs) == 2 + len({os.path.basename(p) for p in glob.glob(str(pages / "all" / "*_ball_by_ball_data.csv"))})
+
+
+def test_titles_subtitles_and_slugs_fit_kaggles_limits(pages):
+    """Kaggle would refuse the upload (title 6-50, subtitle 20-80, link 3-50 characters)."""
+    for key in KEYS:
+        m = meta(pages, key)
+        assert 6 <= len(m["title"]) <= 50 and 20 <= len(m["subtitle"]) <= 80, m["title"]
+        owner, slug = m["id"].split("/")
+        assert owner == OWNER and 3 <= len(slug) <= 50
+    assert meta(pages, "all")["title"] == "Cricket Complete Dataset (2006 - 2026)"  # fixtures: 2006 to 2026
+    # every real entry still fits with the widest years and counts far above today's (23,477 matches, 11.8 million
+    # deliveries; the largest league 662 matches, 153,250 deliveries)
+    for key, entry in real_datasets().items():
+        big = (99_999, 99_999_999) if key == "all" else (9_999, 999_999)
+        title = kaggle_page.title_of(entry["title"], "2001-12-19", "2099-12-31")
+        subtitle = kaggle_page.subtitle_of(key, entry["title"], "2001-12-19", "2099-12-31", *big)
+        assert len(title) <= 50 and len(subtitle) <= 80 and 3 <= len(entry["kaggle"]) <= 50, key
+    assert kaggle_page.title_of("Cricket Complete Dataset", "2001-12-19", "2026-11-25") == \
+        "Cricket Complete Dataset (2001 - 2026)"
+
+
+def test_a_title_or_subtitle_over_the_limit_stops_the_run():
+    """A page Kaggle refuses would only be found out at upload time."""
+    with pytest.raises(SystemExit) as e:
+        kaggle_page.title_of("A Very Long League Name Complete Dataset", "2001-01-01", "2026-01-01")
+    assert "title" in str(e.value) and "6 to 50" in str(e.value)
+    with pytest.raises(SystemExit) as e:
+        kaggle_page.subtitle_of("all", "X", "2001-01-01", "2026-01-01", 999_999, 999_999_999)
+    assert "subtitle" in str(e.value) and "20 to 80" in str(e.value)
+
+
+def test_counts_on_the_page_and_in_the_counts_file_come_from_the_built_files(pages):
+    """The subtitle, the file table or the counts the publish step compares would be wrong."""
+    for key in KEYS:
+        folder = pages / key
+        csvs = [r["path"] for r in meta(pages, key)["resources"] if r["path"].endswith(".csv")]
+        info = read_csv(folder / csvs[0])
+        balls = sum(len(read_csv(folder / n)) for n in csvs if n.endswith("_ball_by_ball_data.csv"))
+        c = counts(pages, key)
+        assert (c["matches"], c["deliveries"]) == (len(info), balls), key
+        assert (c["first_date"], c["last_date"]) == (min(r["date"] for r in info), max(r["date"] for r in info))
+        ids = sorted(r["match_id"] for r in info)
+        assert c["match_ids_sha256"] == hashlib.sha256("\n".join(ids).encode()).hexdigest()
+        shas = [hashlib.sha256((folder / n).read_bytes()).hexdigest() for n in csvs]
+        assert [(f["path"], f["sha256"]) for f in c["files"]] == list(zip(csvs, shas))
+        assert [f["rows"] for f in c["files"]] == [len(read_csv(folder / n)) for n in csvs]
+        assert c["files_sha256"] == hashlib.sha256("".join(f"{n} {s}\n" for n, s in zip(csvs, shas)).encode()).hexdigest()
+        m = meta(pages, key)
+        assert f"{len(info):,} match" in m["subtitle"] and f"{balls:,} deliver" in m["subtitle"], m["subtitle"]
+        assert f"| `{csvs[0]}` | {len(info):,} | a match |" in m["description"]
+    assert counts(pages, "all")["innings"] == len(read_csv(pages / "all" / "all_innings_data.csv"))
+
+
+def test_the_counts_file_changes_when_a_csv_changes(pages, built):
+    """A corrected match would look unchanged to the publish step and never be uploaded."""
+    out, toml = built
+    before = counts(out, "wpl")
+    path = out / "wpl" / "wpl_match_info_data.csv"
+    path.write_text(path.read_text(encoding="utf-8").replace("Delhi Capitals", "Delhi Capitals XI"), encoding="utf-8")
+    kaggle_page.main(str(out), datasets_path=str(toml))
+    after = counts(out, "wpl")
+    assert after["files_sha256"] != before["files_sha256"] and after["match_ids_sha256"] == before["match_ids_sha256"]
+
+
+def test_season_table_is_computed_from_the_match_file(pages):
+    """The matches-per-season table would not match the data."""
+    wpl = meta(pages, "wpl")["description"]
+    for row in read_csv(pages / "wpl" / "wpl_match_info_data.csv"):
+        assert f"| `{row['season']}` | 1 | {row['date']} |" in wpl  # one match: Played is its date
+    years = meta(pages, "all")["description"]
+    assert "### Matches per year" in years and "| 2006 |" in years and "| 2026 |" in years
+
+
+def test_every_table_is_followed_by_a_heading(pages):
+    """Kaggle's editor would merge a table with the paragraph after it."""
+    for key in KEYS:
+        lines = meta(pages, key)["description"].splitlines()
+        for i, line in enumerate(lines):
+            if line.startswith("|") and (i + 1 == len(lines) or not lines[i + 1].startswith("|")):
+                after = next((x for x in lines[i + 1:] if x.strip()), "")
+                assert after.startswith("#"), (key, line, after)
+
+
+def test_page_wording_sections_licence_and_tags(pages):
+    """The page would miss a section of the IPL layout, the licence, or the credit to Cricsheet."""
+    for key in KEYS:
+        m = meta(pages, key)
+        d = m["description"]
+        heads = ["### What is in it", "### Matches per", "### Good to know", "### Source and licence"]
+        assert [d.index(h) for h in heads] == sorted(d.index(h) for h in heads), key
+        assert "https://cricsheet.org" in d and "ODC-By" in d
+        assert m["licenses"] == [{"name": "ODC-BY-1.0"}] and m["keywords"] == kaggle_page.TAGS
+    # a league page links to the all-cricket dataset, under the owner from the environment
+    link = f"https://www.kaggle.com/datasets/{OWNER}/{real_datasets()['all']['kaggle']}"
+    assert all(link in meta(pages, k)["description"] for k in ("wpl", "bbl", "wbbl"))
+
+
+def test_good_to_know_notes_are_counted_from_the_data(pages):
+    """A note would state something the data does not show, or a count typed by hand that has gone stale."""
+    a = meta(pages, "all")["description"]
+    # 1355616 (The Hundred) is the one fixture with 5 balls an over; 237242 the one with no event
+    assert "1 match has `balls_per_over` `5` (The Hundred Men's Competition 1), filed under `match_type` `T20`" in a
+    assert "1 match has no competition name" in a
+    assert "Every CSV file has a Parquet twin" in a
+    innings = read_csv(pages / "all" / "all_innings_data.csv")
+    so = [r for r in innings if r["super_over"] == "True"]
+    assert so and f"{len(so):,} innings in" in a
+    w = meta(pages, "wbbl")["description"]
+    # 1543975, WBBL 2026/27, no final yet
+    assert "The `2026/27` season has no final in the data yet: 1 match, up to 22 November 2026." in w
+    wpl = meta(pages, "wpl")["description"]
+    assert "Super overs are innings 3 and above: 1 match went to one." in wpl  # 1469306, a tie and a super over
+    assert "PSL 2020" not in w + wpl + a
+
+
+def test_a_past_season_with_no_final_is_explained(pages):
+    """A season with no final would look like a gap in the data, with no word why."""
+    row = read_csv(pages / "wbbl" / "wbbl_match_info_data.csv")[0]
+    first = {**row, "season": "2015/16", "date": "2015-12-18", "stage": ""}
+    notes = kaggle_page.good_to_know("wbbl", [first, row], [], (0, 0, 0, set()))
+    assert kaggle_page.NO_FINAL[("wbbl", "2015/16")] in notes
+    other = kaggle_page.good_to_know("bbl", [first, row], [], (0, 0, 0, set()))
+    assert "No match in season `2015/16` is marked `Final`." in other
+    with_final = kaggle_page.good_to_know("wbbl", [{**first, "stage": "Final"}, row], [], (0, 0, 0, set()))
+    assert kaggle_page.NO_FINAL[("wbbl", "2015/16")] not in with_final
+
+
+def test_pages_are_repeatable_byte_for_byte(pages, built):
+    """Running `make pages` twice would make every dataset look changed."""
+    out, toml = built
+    paths = sorted(glob.glob(str(out / "*" / "dataset-metadata.json")) + glob.glob(str(out / "manifests" / "*.json")))
+    assert len(paths) == 2 * len(KEYS)
+    first = {p: open(p, "rb").read() for p in paths}
+    kaggle_page.main(str(out), datasets_path=str(toml))
+    assert {p: open(p, "rb").read() for p in paths} == first
+
+
+def test_owner_name_comes_from_the_environment_and_only_into_the_page_id(pages):
+    """The owner's name would end up in a counts file that is committed to this public repo."""
+    for key in KEYS:
+        assert meta(pages, key)["id"] == f"{OWNER}/{real_datasets()[key]['kaggle']}"
+        assert OWNER not in (pages / "manifests" / f"{key}.json").read_text(encoding="utf-8")
+    # the counts files are outside the dataset folders, so Kaggle does not upload them as data
+    assert not glob.glob(str(pages / "*" / "manifest*"))
+
+
+def test_without_kaggle_username_the_command_stops_and_says_so(built):
+    """`make pages` would write pages with no owner, or fail with a traceback."""
+    out, _ = built
+    env = {k: v for k, v in os.environ.items() if k != "KAGGLE_USERNAME"}
+    r = subprocess.run([sys.executable, os.path.join(ROOT, "kaggle_page.py"), str(out)],
+                       capture_output=True, text=True, cwd=ROOT, env=env)
+    assert r.returncode != 0 and "KAGGLE_USERNAME is not set" in r.stderr
+    assert not glob.glob(str(out / "*" / "dataset-metadata.json")) and not (out / "manifests").exists()
+
+
+def test_no_network_is_used(built, monkeypatch):
+    """Writing the pages would talk to Kaggle or anything else."""
+    def refuse(*a, **k):
+        raise AssertionError("network used")
+    monkeypatch.setattr(socket, "socket", refuse)
+    monkeypatch.setattr(socket, "create_connection", refuse)
+    out, toml = built
+    kaggle_page.main(str(out), datasets_path=str(toml))
+    assert (out / "all" / "dataset-metadata.json").is_file()
+
+
+def test_unbuilt_dataset_is_named_and_a_missing_parquet_twin_stops_the_run(built, capsys):
+    """A page would be written for files that are not there, or the all-cricket page would list absent files."""
+    out, toml = built
+    os.remove(out / "all" / "all_innings_data.parquet")
+    with pytest.raises(SystemExit) as e:
+        kaggle_page.main(str(out), datasets_path=str(toml))
+    assert "all_innings_data.csv" in str(e.value) and "make parquet" in str(e.value)
+    for p in glob.glob(str(out / "all" / "*")):
+        os.remove(p)
+    os.rmdir(out / "all")
+    kaggle_page.main(str(out), datasets_path=str(toml))
+    assert "all: not built (run `make build-all`)" in capsys.readouterr().out
+    assert (out / "wpl" / "dataset-metadata.json").is_file()
+
+
+def test_the_real_datasets_list_has_the_all_cricket_entry():
+    """The all-cricket dataset would have no Kaggle link or title, or a league build would try to build it."""
+    entries = real_datasets()
+    assert entries["all"] == {"kaggle": "cricket-complete-dataset", "title": "Cricket Complete Dataset"}
+    assert "all" not in build_league.load_datasets()
+    assert [k for k in entries if k != "all"] == list(build_league.load_datasets())
+
+
+# --- L3.4: the page says only what is true for that dataset (review of L3.1) ---
+
+# Kaggle's names for the declared types, written out here instead of taken from kaggle_page, so a wrong mapping there
+# is caught
+KAGGLE_TYPES = {"VARCHAR": "string", "INTEGER": "integer", "DATE": "datetime", "BOOLEAN": "boolean"}
+FIXTURE_IDS = sorted(os.path.basename(p)[:-5] for p in glob.glob(os.path.join(FIXTURES, "*.json")))
+
+
+def kind_of(path):
+    cols = columns_of(path)
+    return "ball" if cols is BALL_COLS else "innings" if cols is INNINGS_COLS else "info"
+
+
+def fields(m, path):
+    return {f["name"]: f for r in m["resources"] if r["path"] == path for f in r["schema"]["fields"]}
+
+
+def notes_of(m):
+    d = m["description"]
+    return [line[2:] for line in d[d.index("### Good to know"):d.index("### Source")].splitlines()
+            if line.startswith("* ")]
+
+
+def deliveries(mid):
+    """Every delivery of a fixture match as (its number in the over, the delivery), read off the JSON."""
+    return [(k, dl) for inn in fixture_json(mid).get("innings", []) for ov in inn.get("overs", [])
+            for k, dl in enumerate(ov["deliveries"], start=1)]
+
+
+def event_ids(name):
+    return [m for m in FIXTURE_IDS if fixture_json(m)["info"].get("event", {}).get("name") == name]
+
+
+def hand_counts(ids):
+    """(dismissals with a substitute fielder, deliveries 10th or later in their over), counted off the fixture JSON."""
+    dls = [x for m in ids for x in deliveries(m)]
+    sub = sum(1 for _, dl in dls if dl.get("wickets") and any(f.get("substitute")
+                                                               for f in dl["wickets"][0].get("fielders", [])))
+    return sub, sum(1 for k, _ in dls if k >= 10)
+
+
+def test_every_field_type_is_the_declared_one(pages):
+    """A whole-number column would be typed as text on Kaggle (review mutation 23)."""
+    for key in KEYS:
+        m = meta(pages, key)
+        for r in m["resources"]:
+            kind = kind_of(r["path"])
+            for f in r["schema"]["fields"]:
+                assert f["type"] == KAGGLE_TYPES[TABLES[kind][f["name"]]], (r["path"], f)
+    f = fields(meta(pages, "wpl"), "wpl_match_ball_by_ball_data.csv")
+    assert (f["ball"]["type"], f["over"]["type"], f["start_date"]["type"]) == ("string", "integer", "datetime")
+    f = fields(meta(pages, "all"), "all_innings_data.parquet")
+    assert (f["declared"]["type"], f["runs"]["type"], f["match_id"]["type"]) == ("boolean", "integer", "string")
+
+
+def test_paired_columns_say_which_is_which(pages):
+    """The page would say the striker is the batter at the other end, or swap runs and wickets (mutations 1, 2)."""
+    pins = {"striker": "on strike", "non_striker": "other end", "wides": "Wide runs", "noballs": "No-ball runs",
+            "byes": "Byes (", "legbyes": "Leg byes", "winner_wickets": "in wickets", "winner_runs": "in runs"}
+    for key in KEYS:
+        m = meta(pages, key)
+        described = {}
+        for r in m["resources"]:
+            described.update({c: f["description"] for c, f in fields(m, r["path"]).items()})
+        for col, words in pins.items():
+            assert words in described[col], (key, col)
+            assert all(words not in described[other] for other in pins if other != col), (key, col)
+            assert f"| `{col}` | {described[col]} |" in m["description"], (key, col)
+
+
+def test_league_subtitle_does_not_claim_every_match(pages):
+    """A subtitle would promise every match when Cricsheet lacks some (review finding 2)."""
+    ids = event_ids("Women's Premier League")
+    assert meta(pages, "wpl")["subtitle"] == \
+        f"WPL, ball by ball, 2023 to 2025: {len(ids)} matches, {sum(len(deliveries(m)) for m in ids)} deliveries"
+    assert all(not meta(pages, k)["subtitle"].startswith("Every") for k in KEYS)
+
+
+def test_intro_dates_and_the_link_sentence(pages):
+    """The intro would give the first and last dates the wrong way round, or read as if this league were not in the
+    all-cricket dataset (mutation 26, finding 8)."""
+    wpl = meta(pages, "wpl")["description"]
+    # 1358937 is 11 Mar 2023, 1469306 is 24 Feb 2025
+    assert "from the first (11 March 2023) to the latest (24 February 2025), in two files." in wpl
+    assert "holds every match of every competition Cricsheet has, this league's included" in wpl
+    assert "from the first (16 February 2006) to the latest (22 November 2026)" in meta(pages, "all")["description"]
+
+
+def test_season_labels_point_to_when_they_were_played(pages):
+    """`2022/23` would be read as a season over two years, when the WPL played it in 2023 (finding 1, mutation 24)."""
+    m = meta(pages, "wpl")
+    assert "Season labels are Cricsheet's and do not always match the year of play: `2022/23` here was played in " \
+           "2023 (see Played in Matches per season)." in notes_of(m)
+    assert "| `season` | Season label as Cricsheet writes it; it does not always match the year of play (see Played " \
+           "in Matches per season) |" in m["description"]
+    assert "| Season | Matches | Played |" in m["description"]
+    row = read_csv(pages / "bbl" / "bbl_match_info_data.csv")[0]
+    later = {**row, "match_id": "x", "date": "2014-02-20"}
+    assert "| `2013/14` | 2 | 2014-02-05 to 2014-02-20 |" in kaggle_page.season_table("bbl", [row, later])
+    split = {**row, "date": "2013-12-20"}
+    note = [n for n in kaggle_page.good_to_know("bbl", [split, later], [], (0, 0, 0, set())) if "Season labels" in n]
+    assert note and "`2013/14` here was played from 2013 to 2014" in note[0]
+
+
+def test_every_computed_note_is_counted_from_the_fixtures(pages):
+    """A Good-to-know count would be read from the wrong column or counted wrong (mutations 13, 18, 19)."""
+    bbl_ids, wbbl_ids = event_ids("Big Bash League"), event_ids("Women's Big Bash League")
+    sub, tenth = hand_counts(bbl_ids)
+    assert (sub, tenth) == (1, 0)  # 654097: a substitute's catch
+    bbl = notes_of(meta(pages, "bbl"))
+    assert "`fielder` names the fielder(s) of the first dismissal on a delivery only. A substitute is marked `(sub)` " \
+           "(1 dismissal)." in bbl
+    # 654097: BBL semi-final, won by 5 runs on D/L
+    assert "`result_type` `defended` means the winner won by runs, including 1 result set by a rain rule (`method` " \
+           "`D/L`)." in bbl
+    assert "No match in season `2013/14` is marked `Final`." in bbl  # 654097 is a semi-final, the only 2013/14 one
+    # 1386111 is BBL 2023/24 match 18, the only 2023/24 match here
+    assert "Some seasons do not hold every league-stage match number from 1 to the highest: `2023/24` misses 17 of 1 " \
+           "to 18. Those matches are not in this dataset under that season." in bbl
+    sub, tenth = hand_counts(wbbl_ids)
+    assert (sub, tenth) == (0, 1)  # 1543975 has an over of ten deliveries
+    wbbl = notes_of(meta(pages, "wbbl"))
+    assert wbbl[0].endswith(" 1 delivery is the 10th or later in an over.")
+    assert "`fielder` names the fielder(s) of the first dismissal on a delivery only." in wbbl
+    sub, tenth = hand_counts(FIXTURE_IDS)
+    a = notes_of(meta(pages, "all"))
+    assert a[0].endswith(f" {tenth} deliveries are the 10th or later in an over.") and tenth == 3
+    assert f"A substitute is marked `(sub)` ({sub} dismissals)." in a[5] and sub == 2
+    # 1150538 has 5 penalty runs before an innings, 1535541 5 after one: the `pre` and `post` columns each count
+    pen = [m for m in FIXTURE_IDS for inn in fixture_json(m).get("innings", []) if inn.get("penalty_runs")]
+    assert sorted(pen) == ["1150538", "1535541"]
+    assert "Penalty runs awarded between deliveries (not on a ball) are not in the ball files: 2 innings have them, " \
+           "in the innings file's `penalty_runs_pre` and `penalty_runs_post`, and they are part of its `runs`." in a
+    rain = [m for m in FIXTURE_IDS if fixture_json(m)["info"]["outcome"].get("method") == "D/L"
+            and fixture_json(m)["info"]["outcome"].get("by", {}).get("runs")]
+    assert f"`result_type` `defended` means the winner won by runs, including {len(rain)} results set by a rain " \
+           f"rule (`method` `D/L`)." in a and len(rain) == 2
+    so = [m for m in FIXTURE_IDS for inn in fixture_json(m).get("innings", []) if inn.get("super_over")]
+    assert f"Super overs are innings 3 and above in a limited-overs match: {len(so)} innings in 1 match, marked " \
+           f"`True` in the innings file's `super_over`." in a[3] and so == ["1469306", "1469306"]
+    assert "Matches are included up to 22 November 2026; a season still being played is included as far as it has " \
+           "been played." in a
+
+
+def test_the_league_penalty_note_counts_that_leagues_innings(pages):
+    """The league page would not say whether its totals are short of penalty runs given between balls (finding 14)."""
+    assert "and no innings here has any (counted from the all-cricket dataset's innings file)" in \
+        meta(pages, "bbl")["description"]
+    # 1150538, ICC Women's T20 World Cup: 5 penalty runs before innings 2, so a league of it has one such innings
+    entry = {"prefix": "wt20", "kaggle": "wt20-complete-dataset", "title": "WT20 Complete Dataset",
+             "competitions": ["ICC Women's T20 World Cup"]}
+    build_league.main(FIXTURES, str(pages / "wt20"), "wt20", set(entry["competitions"]))
+    m, _ = kaggle_page.page("wt20", entry, real_datasets(), OWNER, str(pages / "wt20"))
+    assert "Penalty runs awarded between deliveries (not on a ball) are not in the ball file: 1 innings has them " \
+           "(5 runs in all), so a total added up from the ball file is that much short there." in m["description"]
+    info = read_csv(pages / "wpl" / "wpl_match_info_data.csv")
+    plain = kaggle_page.good_to_know("wpl", info, None, (0, 0, 0, set()))  # all-cricket not built
+    assert any(n.startswith("Penalty runs awarded between deliveries") and "can be short" in n for n in plain)
+
+
+def test_rain_rule_count_leaves_out_other_methods(pages):
+    """Every `method` would be counted as a rain rule, an award or a tie-break included (mutation 12)."""
+    info = read_csv(pages / "bbl" / "bbl_match_info_data.csv")
+    rain = next(r for r in info if r["method"] == "D/L")  # 654097
+    awarded = {**rain, "match_id": "x", "method": "Awarded"}
+    notes = kaggle_page.good_to_know("bbl", info + [awarded], [], (0, 0, 0, set()))
+    assert "`result_type` `defended` means the winner won by runs, including 1 result set by a rain rule (`method` " \
+           "`D/L`)." in notes
+
+
+def test_the_no_final_yet_note_is_shown_only_when_the_last_season_has_no_final(pages):
+    """A finished season would be shown as having no final (mutation 17)."""
+    row = read_csv(pages / "wbbl" / "wbbl_match_info_data.csv")[0]
+    notes = kaggle_page.good_to_know("wbbl", [row], [], (0, 0, 0, set()))
+    assert any("has no final in the data yet" in n for n in notes)
+    final = {**row, "stage": "Final"}
+    assert not any("has no final" in n for n in kaggle_page.good_to_know("wbbl", [final], [], (0, 0, 0, set())))
+
+
+def test_match_number_gaps_are_named_only_when_there_are_any(pages):
+    """A season missing matches would not say so, or a full season would be said to miss some (finding 2)."""
+    row = read_csv(pages / "wbbl" / "wbbl_match_info_data.csv")[0]
+    full = [{**row, "match_id": str(n), "match_number": str(n)} for n in (1, 2, 3)]
+    assert not any("match number" in n for n in kaggle_page.good_to_know("wbbl", full, [], (0, 0, 0, set())))
+    gap = [r for r in full if r["match_number"] != "2"]
+    notes = kaggle_page.good_to_know("wbbl", gap, [], (0, 0, 0, set()))
+    assert "Some seasons do not hold every league-stage match number from 1 to the highest: `2026/27` misses 1 of 1 " \
+           "to 3. Those matches are not in this dataset under that season." in notes
+
+
+def test_year_table_counts_a_match_in_the_year_it_started(pages):
+    """A match over New Year would be counted in the year it ended (mutation 15)."""
+    row = next(r for r in read_csv(pages / "all" / "all_match_info_data.csv") if r["match_id"] == "1465859")
+    new_year = {**row, "date": "2025-12-30", "end_date": "2026-01-01"}
+    lines = kaggle_page.season_table("all", [new_year])
+    assert "| 2025 | 1 | 1 |" in lines and not any(line.startswith("| 2026") for line in lines)
+
+
+def test_stage_method_match_type_and_date_1_list_what_the_data_holds(pages):
+    """A column would be explained with values the dataset does not have, or with a wrong meaning (findings 3-5, 7)."""
+    bbl = meta(pages, "bbl")["description"]
+    # 1195633 is a final and 654097 a semi-final
+    assert "| `stage` | The round, as Cricsheet names it: `Final`, `Semi Final`; blank when Cricsheet gives " \
+           "none |" in bbl
+    assert "| `method` | How the result was decided when it was not a plain win: `D/L` (Duckworth-Lewis(-Stern) rain " \
+           "rule); blank otherwise |" in bbl
+    wpl = meta(pages, "wpl")["description"]
+    assert "| `stage` | Blank: Cricsheet names no round |" in wpl
+    assert "| `method` | How the result was decided when it was not a plain win; blank otherwise |" in wpl
+    a = meta(pages, "all")["description"]
+    # 237242 went to a bowl-out
+    assert "`D/L` (Duckworth-Lewis(-Stern) rain rule), `bowl out` (tie broken by a bowl-out); blank otherwise |" in a
+    t20 = [fixture_json(m)["info"] for m in FIXTURE_IDS if fixture_json(m)["info"]["match_type"] == "T20"]
+    club = sum(1 for i in t20 if i["team_type"] == "club")
+    assert f"`T20` (Twenty20; {club} club, {len(t20) - club} international, told apart by `team_type`), `MDM` " \
+           f"(multi-day, not a Test) |" in a and (club, len(t20) - club) == (9, 5)
+    for d in (bbl, a):
+        assert "| `date_1` | The match's second date, when it has one (a multi-day match or a reserve day), written " \
+               "YYYY/MM/DD as in the IPL layout; blank otherwise |" in d
+    # the all-cricket set has over 50 round names: the most common are listed, and the rest counted
+    info = read_csv(pages / "all" / "all_match_info_data.csv")
+    many_rounds = [{**info[0], "match_id": str(n), "stage": f"Round {n}"} for n in range(10)]
+    stage = kaggle_page.column_meanings("all", many_rounds)[0]["stage"]
+    assert stage.count("`Round ") == kaggle_page.STAGES_SHOWN and stage.endswith(", and 2 other names; blank when "
+                                                                                 "Cricsheet gives none")
+
+
+def test_an_unknown_method_stops_the_run(built):
+    """A new `method` from Cricsheet would be shown unexplained and left out of the rain-rule count (finding 9)."""
+    out, toml = built
+    path = out / "bbl" / "bbl_match_info_data.csv"
+    path.write_text(path.read_text(encoding="utf-8").replace(",D/L,", ",Coin toss,"), encoding="utf-8")
+    with pytest.raises(SystemExit) as e:
+        kaggle_page.main(str(out), datasets_path=str(toml))
+    assert "'Coin toss'" in str(e.value) and "METHODS" in str(e.value)
+
+
+@pytest.mark.parametrize("name", ["a/b", "a b", "a.b", "näme"])
+def test_a_kaggle_username_that_is_not_a_kaggle_name_stops_the_run(built, monkeypatch, name):
+    """A name with a slash or a space would make a broken id and broken links (finding 12)."""
+    out, toml = built
+    monkeypatch.setenv("KAGGLE_USERNAME", name)
+    with pytest.raises(SystemExit) as e:
+        kaggle_page.main(str(out), datasets_path=str(toml))
+    assert "not a Kaggle name" in str(e.value)
+    assert not glob.glob(str(out / "*" / "dataset-metadata.json"))
+
+
+def test_two_entries_with_one_kaggle_link_stop_the_run(built):
+    """Two pages would be written for one Kaggle dataset, the second overwriting the first there (finding 13)."""
+    out, toml = built
+    entries = {k: v for k, v in real_datasets().items() if k in KEYS}
+    entries["bbl"] = {**entries["bbl"], "kaggle": entries["wpl"]["kaggle"]}
+    write_toml(toml, entries)
+    with pytest.raises(SystemExit) as e:
+        kaggle_page.main(str(out), datasets_path=str(toml))
+    assert "used twice: wpl-complete-dataset" in str(e.value)
+    links = [v["kaggle"] for v in real_datasets().values()]
+    assert len(links) == len(set(links))
+
+
+# --- L3.2: a fingerprint of the page text in the counts file (L3.1 review, finding 14) ---
+
+def test_the_page_fingerprint_does_not_depend_on_the_owner_name(pages, built, monkeypatch):
+    """The counts file committed to this public repo would change with the owner's name, or a page change would look
+    like nothing to the publish step."""
+    out, toml = built
+    first = {k: counts(out, k)["page_sha256"] for k in KEYS}
+    assert all(len(v) == 64 for v in first.values()) and len(set(first.values())) == len(KEYS)
+    monkeypatch.setenv("KAGGLE_USERNAME", "someone-else")
+    kaggle_page.main(str(out), datasets_path=str(toml))
+    assert meta(out, "wpl")["id"] == f"someone-else/{real_datasets()['wpl']['kaggle']}"
+    assert "https://www.kaggle.com/datasets/someone-else/" in meta(out, "wpl")["description"]
+    assert {k: counts(out, k)["page_sha256"] for k in KEYS} == first
+
+
+def test_the_page_fingerprint_changes_with_the_page_text_alone(pages, built, monkeypatch):
+    """A wording fix would look unchanged to the publish step and never reach Kaggle."""
+    out, toml = built
+    before = {k: counts(out, k) for k in KEYS}
+    monkeypatch.setitem(kaggle_page.BALL_MEANING, "bowler", "The bowler")  # a column description only
+    kaggle_page.main(str(out), datasets_path=str(toml))
+    for key in KEYS:
+        after = counts(out, key)
+        assert after["page_sha256"] != before[key]["page_sha256"], key
+        assert {k: v for k, v in after.items() if k != "page_sha256"} == \
+            {k: v for k, v in before[key].items() if k != "page_sha256"}, key
+    monkeypatch.setattr(kaggle_page, "TAGS", ["cricket"])  # the tags are on the page too
+    kaggle_page.main(str(out), datasets_path=str(toml))
+    tags_only = counts(out, "wpl")["page_sha256"]
+    monkeypatch.setattr(kaggle_page, "TAGS", list(kaggle_page.TAGS) + ["sports"])
+    kaggle_page.main(str(out), datasets_path=str(toml))
+    assert counts(out, "wpl")["page_sha256"] != tags_only
+
+
+def test_a_title_change_alone_changes_the_page_fingerprint(pages, built, monkeypatch):
+    """A new title (a new year in it) with nothing else changed would never reach Kaggle (L3.2 review, mutation 13)."""
+    out, toml = built
+    before = {k: counts(out, k) for k in KEYS}
+    subtitles = {k: meta(out, k)["subtitle"] for k in KEYS}
+    real = kaggle_page.title_of
+    monkeypatch.setattr(kaggle_page, "title_of", lambda stem, first, last: real(stem, first, last) + " v2")
+    kaggle_page.main(str(out), datasets_path=str(toml))
+    for key in KEYS:
+        assert meta(out, key)["title"].endswith(" v2") and meta(out, key)["subtitle"] == subtitles[key]
+        after = counts(out, key)
+        assert after["page_sha256"] != before[key]["page_sha256"], key
+        assert {k: v for k, v in after.items() if k != "page_sha256"} == \
+            {k: v for k, v in before[key].items() if k != "page_sha256"}, key
+
+
+# --- L3.5: the counts file lists every match id (ruling 3) ---
+
+def test_the_counts_file_lists_every_match_id_sorted_one_per_line(pages):
+    """The publish step could not tell that a published match went missing when another one arrived."""
+    for key in KEYS:
+        ids = sorted(r["match_id"] for r in read_csv(pages / key / ("all_match_info_data.csv" if key == "all" else
+                                                                     f"{key}_match_info_data.csv")))
+        c = counts(pages, key)
+        assert c["match_ids"] == ids and len(ids) == c["matches"], key
+        assert c["match_ids_sha256"] == hashlib.sha256("\n".join(ids).encode()).hexdigest()  # kept beside the list
+        text = (pages / "manifests" / f"{key}.json").read_text(encoding="utf-8")
+        assert all(f'\n    "{i}"' in text for i in ids), key  # one id per line, so a diff shows each match
+    assert counts(pages, "all")["match_ids"] == FIXTURE_IDS  # every fixture, in text order

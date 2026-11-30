@@ -1,4 +1,5 @@
-# One entry per league. Adding a league means adding an entry here and nothing else.
+# One entry per league, and one for the all-cricket dataset (at the end). Adding a league means adding an entry here
+# and nothing else.
 #   prefix       - file prefix: <prefix>_match_info_data.csv and <prefix>_match_ball_by_ball_data.csv
 #   kaggle       - Kaggle link name, no years in it (it cannot change later)
 #   title        - page title stem
@@ -28,3 +29,9 @@ prefix = "psl"
 kaggle = "psl-complete-dataset"
 title = "PSL Complete Dataset"
 competitions = ["Pakistan Super League"]
+
+# The all-cricket dataset: every match, built by `make build-all` into out/all/. It has no `competitions`, so the
+# league build and the league check never see it; only kaggle_page.py reads it (L3 card, L3.1 Ruling).
+[all]
+kaggle = "cricket-complete-dataset"
+title = "Cricket Complete Dataset"

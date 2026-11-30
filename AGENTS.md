@@ -5,12 +5,12 @@ Guidance for AI agents working in this repository. Read `docs/DESIGN.md` first.
 ## Kaizen card
 
 - **What this is:** anyone on Kaggle can download every cricket match, ball by ball, as plain tables that are rebuilt from Cricsheet and refreshed on a schedule.
-- **Stage:** L2 — the all-cricket dataset built on the laptop (design step 3); L1, the league datasets, is saved. Then L3 publish to Kaggle by one command (step 4), L4 the weekly schedule (step 5).
+- **Stage:** L3 — publish to Kaggle by one command (design step 4); L1, the league datasets, and L2, the all-cricket dataset, are merged into `dev`. Then L4 the weekly schedule (step 5).
 - **Plan from:** `docs/DESIGN.md` (decisions table, quality checks, build order). The owner approved it on 29 Nov 2026.
 - **Not building:** `docs/DESIGN.md` → *Not in the first version* (29 Nov 2026). The owner's existing IPL dataset on Kaggle is never changed by this repo.
 - **Work lives in:** spec = `docs/DESIGN.md` · task cards `docs/features/<module>-TASK-CARDS.md` (ids `L<n>.<k>`) · handoffs `.agents/handoffs/` (git-ignored) · reviews `docs/reviews/<id>-REVIEW.md`
 - **Decisions:** the *Decisions taken* table in `docs/DESIGN.md`, dated, each "instead of X, because Y" · generator: none
-- **Run it:** `make fetch` (download Cricsheet), `make build` (all leagues) or `make build LEAGUE=wpl`, `make build-all` (every match, innings and ball into `out/all/`), `make parquet` (the same tables as Parquet), `make check` (quality checks on what was built; `make check LEAGUE=all` for the all-cricket set alone)
+- **Run it:** `make fetch` (download Cricsheet), `make build` (all leagues) or `make build LEAGUE=wpl`, `make build-all` (every match, innings and ball into `out/all/`), `make parquet` (the same tables as Parquet), `KAGGLE_USERNAME=<name> make pages` (each dataset's Kaggle page text and counts file), `make check` (quality checks on what was built; `make check LEAGUE=all` for the all-cricket set alone)
 - **Checks:** none yet (standard library only; no linter configured)
 - **Tests:** `make test` (`python3 -m pytest -q`) · one file: `python3 -m pytest tests/test_<area>.py -q` · fixtures are real Cricsheet match files in `tests/fixtures/`, never typed by hand · tests write only to temp dirs and never use the network
 - **Rules that must hold:** the four quality checks in `docs/DESIGN.md` (never shrink; every ball has a match; no duplicate matches or balls; columns are only added, never renamed or removed) · a league file's first columns are exactly the owner's IPL layout, in order · standard library only for building; DuckDB only for `make parquet` (no other dependency without the owner's yes) · no data files in git (`raw/`, `out/`) · stress evaluations: none

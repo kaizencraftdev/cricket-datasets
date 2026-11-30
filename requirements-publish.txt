@@ -1,0 +1,7 @@
+# Only for `make publish` (the Kaggle command-line tool); building and Parquet do not need it.
+kaggle==2.2.5
+# kaggle 2.2.5 imports six but does not install it (checked 30 Nov 2026 in a fresh virtual environment)
+six==1.17.0
+# publish.py reads kaggle's downloaded page (whether a dataset is private) by rules that live in kagglesdk, which kaggle
+# 2.2.5 accepts at any version below 1.0; this is the version that was read (checked 30 Nov 2026)
+kagglesdk==0.1.38

@@ -143,8 +143,10 @@ def main(src, out, prefix, events):
 
 
 def load_datasets(path=os.path.join(os.path.dirname(os.path.abspath(__file__)), "datasets.toml")):
+    # only the leagues: the all-cricket entry has no `competitions` and is read by kaggle_page.py alone
+    # (L3 card, L3.1 Ruling, 30 Nov 2026)
     with open(path, "rb") as fh:
-        return tomllib.load(fh)
+        return {k: v for k, v in tomllib.load(fh).items() if "competitions" in v}
 
 
 def build_all(src, out_root, only=None, datasets_path=None):
