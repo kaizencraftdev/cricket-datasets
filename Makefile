@@ -1,4 +1,4 @@
-.PHONY: fetch build build-all parquet pages check test
+.PHONY: fetch build build-all parquet pages check publish-dry publish test
 
 # Download Cricsheet's full set into raw/
 fetch:
@@ -24,6 +24,14 @@ pages:
 # Quality checks on what was built (all leagues and out/all/, or LEAGUE=wpl, or LEAGUE=all for out/all/ only)
 check:
 	python3 check_built.py out $(LEAGUE)
+
+# Say what `make publish` would send to Kaggle and why, without running `kaggle` (or DATASET=wpl for one)
+publish-dry:
+	python3 publish.py --dry-run out $(DATASET)
+
+# Check, write the pages, and send what changed to Kaggle, private (needs requirements-publish.txt and a Kaggle login)
+publish:
+	python3 publish.py out $(DATASET)
 
 test:
 	python3 -m pytest -q

@@ -17,6 +17,8 @@ make parquet              # write a Parquet file beside every CSV in out/all/ (n
 make check                 # quality checks on what was built; non-zero exit if any fail (see below)
 make check LEAGUE=all      # or only out/all/
 KAGGLE_USERNAME=<name> make pages   # write each built dataset's Kaggle page and counts file (see below)
+KAGGLE_USERNAME=<name> make publish-dry   # say what would be sent to Kaggle and why; sends nothing (see below)
+KAGGLE_USERNAME=<name> make publish       # send what changed to Kaggle, private (or DATASET=wpl for one)
 make test                  # the tests (no network; needs pytest)
 ```
 
@@ -67,6 +69,56 @@ is not a Kaggle name (letters, digits and hyphens).
 The all-cricket dataset needs its Parquet files (`make parquet`) first. A page whose title, subtitle or link name is
 outside Kaggle's limits (6 to 50, 20 to 80 and 3 to 50 characters) stops the run, and so do two entries with the same
 Kaggle link name and a `method` value that `kaggle_page.py` has no meaning for (add it to `METHODS` first).
+The counts file also holds a fingerprint of the page (everything on it except its `id`, with the owner name taken
+out), so a change to the page text alone is noticed, and the sorted list of every match id, one per line (about
+330 KB for the all-cricket set), so the publish step can tell whether any published match is missing. No counts file
+holds the owner name.
+
+## Publishing
+
+Install Kaggle's command-line tool once (`python3 -m pip install -r requirements-publish.txt`; building does not need
+it), and sign in with Kaggle's own login command, `kaggle auth login`, typed by the owner. This repo never handles
+the Kaggle key.
+
+`KAGGLE_USERNAME=<name> make publish-dry` runs the full quality check (and, for the all-cricket set, also requires
+every Parquet file and compares it with its CSV), writes the pages again, and prints one line per dataset: what would
+happen and why, with the matches and deliveries published before and now. It compares each fresh counts file,
+`out/manifests/<key>.json`, with the published one, `manifests/<key>.json`:
+
+- **new**: not published from here before, so it is created on Kaggle, private (refused in the real run if Kaggle
+  already has it: restore `manifests/<key>.json` from git, because only that file proves the dataset has not shrunk);
+- **changed**: the data differs, so a new version is made, with a note such as "12 new matches, up to 2026-11-25"
+  (or "corrections to existing matches" when the number of matches is the same); when the page text differs too, the
+  page update follows, because a new version does not carry the title;
+- **page changed**: only the page text differs, so the page is updated and no new data version is made;
+- **unchanged**: skipped;
+- **refused**: a published match is missing from the build (up to ten are named; to accept a real removal, edit
+  that dataset's `manifests/<key>.json` by hand), a failed check, missing or stale Parquet files, or a file in the
+  dataset's folder that is not one of its data files or `dataset-metadata.json` (a `.DS_Store`, a `.tmp` file). The
+  file is not deleted; move it out. When any dataset is refused, nothing is published at all.
+
+The dry run never runs `kaggle` and never uses the network. `KAGGLE_USERNAME=<name> make publish` does the same and
+then sends each dataset with `kaggle`, one at a time, smallest first and the all-cricket set last. Before the first
+send it checks that `kaggle --version` is the version pinned in `requirements-publish.txt` (with the `kagglesdk` it
+was checked against pinned beside it), and looks up every new dataset with `kaggle datasets status`; only Kaggle's
+own "The resource was not found." line counts as not there, and anything else stops the run. A send counts only
+when `kaggle` exits 0 and prints Kaggle's own success line ("Your private Dataset is being created", "Dataset version
+is being created", "successfully updated dataset metadata"). `manifests/<key>.json` is written only after that, and
+the run stops at the first failure; commit the new counts files afterwards. `kaggle` is run without the `VERBOSE`
+and `VERBOSE_OUTPUT` settings, which would make it print the sign-in token. A page update never changes who can see a dataset:
+it first downloads the dataset's current page from Kaggle into a temp folder, reads whether it is private
+(`isPrivate`), and sends our page with that same value from a temp copy (the page in `out/` stays without it). If it
+cannot read the value, it sends nothing and stops. When a new version went but its page update failed, the counts
+file is written with the new data's fingerprint and the old page fingerprint, so the next run sends only the page.
+A dataset whose downloaded page has no `isPrivate` is read as public only when the download succeeded and the page
+has its title and is this dataset's (same owner and link). Page updates need the kaggle version pinned in
+`requirements-publish.txt`: with any other version (`kaggle --version`), no page is sent. A page update replaces the
+page's collaborators with the page file's, which has none, so collaborators added by hand on Kaggle's site are
+removed by the next page update. It also replaces the *Sources* text with none, and may drop a cover image set by
+hand on the site.
+
+`DATASET=wpl` acts on one dataset (naming one that is not built fails). Datasets start private: the owner looks at each one and makes it public on
+Kaggle's site. Nothing here makes a dataset public or deletes a dataset or a version.
 
 ## The all-cricket dataset
 

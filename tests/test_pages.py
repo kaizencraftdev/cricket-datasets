@@ -555,3 +555,68 @@ def test_two_entries_with_one_kaggle_link_stop_the_run(built):
     assert "used twice: wpl-complete-dataset" in str(e.value)
     links = [v["kaggle"] for v in real_datasets().values()]
     assert len(links) == len(set(links))
+
+
+# --- L3.2: a fingerprint of the page text in the counts file (L3.1 review, finding 14) ---
+
+def test_the_page_fingerprint_does_not_depend_on_the_owner_name(pages, built, monkeypatch):
+    """The counts file committed to this public repo would change with the owner's name, or a page change would look
+    like nothing to the publish step."""
+    out, toml = built
+    first = {k: counts(out, k)["page_sha256"] for k in KEYS}
+    assert all(len(v) == 64 for v in first.values()) and len(set(first.values())) == len(KEYS)
+    monkeypatch.setenv("KAGGLE_USERNAME", "someone-else")
+    kaggle_page.main(str(out), datasets_path=str(toml))
+    assert meta(out, "wpl")["id"] == f"someone-else/{real_datasets()['wpl']['kaggle']}"
+    assert "https://www.kaggle.com/datasets/someone-else/" in meta(out, "wpl")["description"]
+    assert {k: counts(out, k)["page_sha256"] for k in KEYS} == first
+
+
+def test_the_page_fingerprint_changes_with_the_page_text_alone(pages, built, monkeypatch):
+    """A wording fix would look unchanged to the publish step and never reach Kaggle."""
+    out, toml = built
+    before = {k: counts(out, k) for k in KEYS}
+    monkeypatch.setitem(kaggle_page.BALL_MEANING, "bowler", "The bowler")  # a column description only
+    kaggle_page.main(str(out), datasets_path=str(toml))
+    for key in KEYS:
+        after = counts(out, key)
+        assert after["page_sha256"] != before[key]["page_sha256"], key
+        assert {k: v for k, v in after.items() if k != "page_sha256"} == \
+            {k: v for k, v in before[key].items() if k != "page_sha256"}, key
+    monkeypatch.setattr(kaggle_page, "TAGS", ["cricket"])  # the tags are on the page too
+    kaggle_page.main(str(out), datasets_path=str(toml))
+    tags_only = counts(out, "wpl")["page_sha256"]
+    monkeypatch.setattr(kaggle_page, "TAGS", list(kaggle_page.TAGS) + ["sports"])
+    kaggle_page.main(str(out), datasets_path=str(toml))
+    assert counts(out, "wpl")["page_sha256"] != tags_only
+
+
+def test_a_title_change_alone_changes_the_page_fingerprint(pages, built, monkeypatch):
+    """A new title (a new year in it) with nothing else changed would never reach Kaggle (L3.2 review, mutation 13)."""
+    out, toml = built
+    before = {k: counts(out, k) for k in KEYS}
+    subtitles = {k: meta(out, k)["subtitle"] for k in KEYS}
+    real = kaggle_page.title_of
+    monkeypatch.setattr(kaggle_page, "title_of", lambda stem, first, last: real(stem, first, last) + " v2")
+    kaggle_page.main(str(out), datasets_path=str(toml))
+    for key in KEYS:
+        assert meta(out, key)["title"].endswith(" v2") and meta(out, key)["subtitle"] == subtitles[key]
+        after = counts(out, key)
+        assert after["page_sha256"] != before[key]["page_sha256"], key
+        assert {k: v for k, v in after.items() if k != "page_sha256"} == \
+            {k: v for k, v in before[key].items() if k != "page_sha256"}, key
+
+
+# --- L3.5: the counts file lists every match id (ruling 3) ---
+
+def test_the_counts_file_lists_every_match_id_sorted_one_per_line(pages):
+    """The publish step could not tell that a published match went missing when another one arrived."""
+    for key in KEYS:
+        ids = sorted(r["match_id"] for r in read_csv(pages / key / ("all_match_info_data.csv" if key == "all" else
+                                                                     f"{key}_match_info_data.csv")))
+        c = counts(pages, key)
+        assert c["match_ids"] == ids and len(ids) == c["matches"], key
+        assert c["match_ids_sha256"] == hashlib.sha256("\n".join(ids).encode()).hexdigest()  # kept beside the list
+        text = (pages / "manifests" / f"{key}.json").read_text(encoding="utf-8")
+        assert all(f'\n    "{i}"' in text for i in ids), key  # one id per line, so a diff shows each match
+    assert counts(pages, "all")["match_ids"] == FIXTURE_IDS  # every fixture, in text order

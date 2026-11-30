@@ -501,6 +501,12 @@ def page(key, entry, cfg, owner, folder):
         resources += [resource(n, c, k, n[:-4] + ".parquet") for n, c, k in files]
     meta = {"title": title, "subtitle": subtitle, "id": f"{owner}/{slug}", "licenses": [{"name": LICENCE}],
             "keywords": TAGS, "description": "\n".join(lines) + "\n", "resources": resources}
+    # a fingerprint of everything on the page but its id, with the owner taken out of the league link, so a change
+    # to the page text alone reaches Kaggle (L3.1 review, finding 14) and the counts file never depends on the owner
+    # name (L3 card, L3.2)
+    shown = {k: v for k, v in meta.items() if k != "id"}
+    shown["description"] = shown["description"].replace(f"/datasets/{owner}/", "/datasets/<owner>/")
+    page_sha256 = hashlib.sha256(json.dumps(shown, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
     ids = sorted({r["match_id"] for r in info})
     counts = {"dataset": key, "slug": slug, "matches": len(info), "deliveries": n_balls}
     if key == ALL:
@@ -510,6 +516,10 @@ def page(key, entry, cfg, owner, folder):
         "match_ids_sha256": hashlib.sha256("\n".join(ids).encode()).hexdigest(),
         "files_sha256": hashlib.sha256("".join(f"{n} {shas[n]}\n" for n, _, _ in files).encode()).hexdigest(),
         "files": [{"path": n, "rows": rows[n], "sha256": shas[n]} for n, _, _ in files],
+        "page_sha256": page_sha256,
+        # every match id, sorted, one per line, so the publish step can refuse a build that lost any published match
+        # (L3 card, L3.5, ruling 3)
+        "match_ids": ids,
     })
     return meta, counts
 

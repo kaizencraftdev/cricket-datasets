@@ -97,7 +97,27 @@ year range, because a Kaggle link can never change and the old IPL link still sa
 ## L3.2 — one command publishes what changed, and refuses anything that shrank
 
 - **Lane:** main · **Colour:** 🔴 · **Model · effort:** `opus` · `high`
-- **Owns:** `publish.py`, `Makefile`, `requirements.txt`, `tests/**`, `README.md`
+- **Rulings after the build (governor, 30 Nov 2026):** the page update must never change who can see a
+  dataset. Kaggle's tool sends "public" on a page update unless the page file says `isPrivate`, so before
+  any page update the script reads the dataset's current page from Kaggle and sends back the same
+  `isPrivate` value; if it cannot read that value it stops, *instead of always sending private (which would
+  hide a public dataset) or leaving it out (which would publish a private one)*. A new version does not
+  carry the title, so after a successful new version the page update follows whenever the page text differs
+  from the published one. Kaggle's tool leaves `isPrivate` out of a downloaded page when the dataset is
+  public, so a missing value is read as public only when the download succeeded, the page is otherwise
+  complete (it has the dataset's title) and the installed `kaggle` is the pinned version, *instead of
+  always stopping, because a public dataset's page could then never be updated*; in every other case it
+  stops.
+- **Owns:** `publish.py`, `Makefile`, `requirements-publish.txt`, `tests/**`, `README.md`, `manifests/README.md`, and
+  in `kaggle_page.py` only adding a fingerprint of the page text to the counts file
+- **Rulings (governor, 30 Nov 2026):** the dry run decides from the two counts files alone (the fresh one
+  under `out/manifests/` against the published one under `manifests/`) and never touches the network,
+  *instead of asking Kaggle, because a dry run must work without being signed in*. The real run asks
+  `kaggle datasets status` only to choose between create and new version when there is no published counts
+  file. The `kaggle` tool is a dependency of publishing only (owner handed dependency choices to the governor
+  on 30 Nov 2026), pinned in its own `requirements-publish.txt` *instead of `requirements.txt`, so building
+  and Parquet need nothing new*. `publish.py` writes `manifests/<key>.json`; committing it is a git step, not
+  the script's.
 - **Build:** `make publish-dry` prints, per dataset, what would happen and why: *new* (create, private),
   *changed* (new version, with a note such as "12 new matches, up to 2026-11-25"), *unchanged* (skip), or
   *refused* (fewer matches than `manifests/<key>.json`, or the quality check failed, or the all-cricket
@@ -112,6 +132,40 @@ year range, because a Kaggle link can never change and the old IPL link still sa
   four outcomes is shown to happen, the exact commands and flags are pinned (`-t` present; `-u` and `-d`
   never present), a failed upload leaves the manifest unchanged, and a shrunk dataset is refused.
 - **Verify:** `make test && make pages && make publish-dry`
+
+## L3.5 — fix round: the publish command cannot be fooled
+
+- **Lane:** main · **Colour:** 🔴 · **Model · effort:** `opus` · `high`
+- **Owns:** `publish.py`, `requirements-publish.txt`, `tests/**`, `README.md`, `manifests/README.md`, and in
+  `kaggle_page.py` only the counts file's contents
+- **Read first:** `docs/reviews/L3.2-REVIEW.md`
+- **Build** (governor's rulings on the L3.2 review, 30 Nov 2026):
+  - **1:** pin `kagglesdk` to the exact version the privacy reading was checked against.
+  - **2:** a dataset that is on Kaggle but has no published counts file is refused, with "restore
+    `manifests/<key>.json` from git", *instead of sending a new version (the earlier ruling), because
+    without the counts file nothing proves the dataset has not shrunk*. A dataset not on Kaggle and with no
+    counts file is still created.
+  - **3:** never-shrink means no published match may disappear. The counts file keeps the sorted list of
+    match ids, and a build that lacks any published id is refused, naming up to ten, *instead of comparing
+    counts, because one match lost and one gained keeps the count*. A person who accepts a real removal
+    edits the counts file by hand.
+  - **4:** an upload succeeded only when Kaggle's own success line was printed (for create, the line that
+    says the dataset is private) and the exit was 0. **5:** "not on Kaggle" is read only from Kaggle's own
+    not-found line; anything else stops. **6:** the pinned-version check runs once before the first send of
+    any kind.
+  - **Notes:** `kaggle` is run with `VERBOSE` and `VERBOSE_OUTPUT` removed from its environment (they make
+    it print the sign-in token); the downloaded page must be for the same owner and link or the run stops;
+    naming one dataset that is not built exits non-zero; the wrong code comment is corrected; the README says
+    a page update also replaces the Sources text and may drop a cover image set by hand; the review's four
+    missed mutations and its test gaps and stand-in mismatches are closed.
+- **Done when:** `make test && make pages && make publish-dry && make check` green; no existing test
+  deleted, weakened or skipped; every mutation the review missed fails a test.
+- **Verify:** `make test && make pages && make publish-dry && make check`
+
+**Left from the second look (30 Nov 2026), for the next card that touches `publish.py`:** the version note
+counts new matches from the id lists, not the totals; a hand-edited counts file with numbers for ids gets a
+plain message, not a traceback; two README wording slips (the pinned tool is needed for every send; the
+all-cricket counts file is about 340 KB).
 
 ## L3.3 — the first upload, private
 
