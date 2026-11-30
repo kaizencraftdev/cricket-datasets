@@ -1,0 +1,30 @@
+# One entry per league. Adding a league means adding an entry here and nothing else.
+#   prefix       - file prefix: <prefix>_match_info_data.csv and <prefix>_match_ball_by_ball_data.csv
+#   kaggle       - Kaggle link name, no years in it (it cannot change later)
+#   title        - page title stem
+#   competitions - every name Cricsheet files this league under
+# Names checked against the raw files on 29 Nov 2026: each league has the one spelling below.
+
+[wpl]
+prefix = "wpl"
+kaggle = "wpl-complete-dataset"
+title = "WPL Complete Dataset"
+competitions = ["Women's Premier League"]
+
+[bbl]
+prefix = "bbl"
+kaggle = "bbl-complete-dataset"
+title = "BBL Complete Dataset"
+competitions = ["Big Bash League"]
+
+[wbbl]
+prefix = "wbbl"
+kaggle = "wbbl-complete-dataset"
+title = "WBBL Complete Dataset"
+competitions = ["Women's Big Bash League"]
+
+[psl]
+prefix = "psl"
+kaggle = "psl-complete-dataset"
+title = "PSL Complete Dataset"
+competitions = ["Pakistan Super League"]

@@ -1,0 +1,24 @@
+.PHONY: fetch build build-all parquet check test
+
+# Download Cricsheet's full set into raw/
+fetch:
+	python3 fetch_raw.py raw
+
+# Build every league into out/<key>/, or one with: make build LEAGUE=wpl
+build:
+	python3 build_league.py --all raw out $(LEAGUE)
+
+# Build the all-cricket dataset (every match, innings and ball) into out/all/
+build-all:
+	python3 build_all_cricket.py raw out/all
+
+# Write a Parquet file beside every CSV in out/all/ (needs DuckDB: python3 -m pip install -r requirements.txt)
+parquet:
+	python3 to_parquet.py out/all
+
+# Quality checks on what was built (all leagues and out/all/, or LEAGUE=wpl, or LEAGUE=all for out/all/ only)
+check:
+	python3 check_built.py out $(LEAGUE)
+
+test:
+	python3 -m pytest -q
