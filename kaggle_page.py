@@ -29,7 +29,12 @@ ALL = "all"  # the all-cricket entry's key, and its folder, which `make build-al
 # One short shared list, instead of a field per league, because an existing test pins the league entries' fields
 # (L3 card, L3.1 Ruling). Only tags Kaggle already has (L3 card, Kaggle facts: `keywords`).
 TAGS = ["cricket", "sports", "tabular"]
-LICENCE = "ODC-BY-1.0"
+LICENCE = "ODC-BY-1.0"  # the name create accepts; a page update sends Kaggle's own spelling instead (publish.py)
+# The page's Sources line and update frequency, which a page update sends (create ignores them); both are on the page,
+# so in its fingerprint (L3 card, L3.7)
+SOURCES = ("Cricsheet (https://cricsheet.org): ball-by-ball match data, released under the Open Data Commons "
+           "Attribution License (ODC-By) v1.0")
+FREQUENCY = "weekly"
 # Kaggle's limits on dataset-metadata.json (L3 card, Kaggle facts)
 LIMITS = {"title": (6, 50), "subtitle": (20, 80), "slug": (3, 50)}
 KAGGLE_TYPE = {"VARCHAR": "string", "INTEGER": "integer", "DATE": "datetime", "BOOLEAN": "boolean"}
@@ -500,7 +505,8 @@ def page(key, entry, cfg, owner, folder):
     if key == ALL:
         resources += [resource(n, c, k, n[:-4] + ".parquet") for n, c, k in files]
     meta = {"title": title, "subtitle": subtitle, "id": f"{owner}/{slug}", "licenses": [{"name": LICENCE}],
-            "keywords": TAGS, "description": "\n".join(lines) + "\n", "resources": resources}
+            "keywords": TAGS, "userSpecifiedSources": SOURCES, "expectedUpdateFrequency": FREQUENCY,
+            "description": "\n".join(lines) + "\n", "resources": resources}
     # a fingerprint of everything on the page but its id, with the owner taken out of the league link, so a change
     # to the page text alone reaches Kaggle (L3.1 review, finding 14) and the counts file never depends on the owner
     # name (L3 card, L3.2)

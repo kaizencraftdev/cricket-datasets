@@ -167,6 +167,84 @@ counts new matches from the id lists, not the totals; a hand-edited counts file 
 plain message, not a traceback; two README wording slips (the pinned tool is needed for every send; the
 all-cricket counts file is about 340 KB).
 
+## L3.6 — fix: Kaggle does not say "not found"
+
+- **Lane:** main · **Colour:** 🔴 · **Model · effort:** `opus` · `high`
+- **Owns:** `publish.py`, `tests/**`, `README.md`
+- **Seen on Kaggle, 30 Nov 2026, signed in as the owner:** `kaggle datasets status <owner>/<slug>` prints
+  `ready` for a dataset that exists, and for one that does not exist (the owner's own name or anyone's) it
+  prints `403 Client Error: Forbidden for url: …GetDatasetStatus` then `You don't have access to this
+  resource.`, exit 0. There is no not-found line, so the command as built can never create a dataset.
+  `kaggle datasets list --mine` lists the owner's datasets as a table whose first column is
+  `<owner>/<slug>`, and prints `No datasets found` when a search matches nothing.
+- **Ruling (governor):** whether a dataset is on Kaggle is read from the owner's own list
+  (`kaggle datasets list --mine --csv`, every page until an empty one), by exact match on `<owner>/<slug>`,
+  *instead of from `status`, because Kaggle answers 403 for both "does not exist" and "no access"*. The
+  listing must succeed and look like a listing (exit 0, the header row or Kaggle's own no-datasets line);
+  anything else stops the run. The dry run still contacts nothing. Confirm the list command's flags and page
+  size in the pinned tool's source. Also the three leftovers listed above.
+- **Done when:** the gate is green; with the stand-in printing what Kaggle printed above, a dataset absent
+  from the list is created, one present with no counts file is refused, a failed or odd listing stops
+  everything; no existing test weakened beyond the ones whose rule changed (named in the note).
+- **Verify:** `make test && make pages && make publish-dry && make check`
+
+## L3.7 — fix: what the first real upload showed
+
+- **Lane:** main · **Colour:** 🔴 · **Model · effort:** `opus` · `high`
+- **Owns:** `publish.py`, `kaggle_page.py`, `tests/**`, `README.md`
+- **Seen on Kaggle, 30 Nov 2026 (WPL, private, kaggle 2.2.5):**
+  - Create worked and printed the private line; `status` then said `ready`; the owner's list shows the
+    private dataset with the exact `<owner>/<slug>` ref.
+  - The downloaded page has `info.isPrivate: true`, `ownerUser`, `datasetSlug`, `title`, `subtitle`,
+    `description`, `keywords`, `licenses: [{"name": "ODC Attribution License (ODC-By)"}]`,
+    `expectedUpdateFrequency: "not specified"`, `usabilityRating`.
+  - The page update with our licence name `ODC-BY-1.0` was refused by Kaggle: it printed `You've specified an
+    invalid license` and no success line (create accepts that name; the update does not). With the name
+    Kaggle itself reports, `ODC Attribution License (ODC-By)`, the update succeeded and the dataset stayed
+    private. `odc-by-1.0` was refused too.
+  - An update carrying `userSpecifiedSources` (a sentence) and `expectedUpdateFrequency: "weekly"` was
+    accepted and both came back in the next download.
+- **Rulings (governor):**
+  - A page update sends the licence exactly as the downloaded page reports it, *instead of our own name,
+    because Kaggle's update accepts only its own spelling and create only the short one*; a downloaded page
+    with no licence stops the update.
+  - The page gains the source sentence (`userSpecifiedSources`, crediting Cricsheet with its address) and
+    `expectedUpdateFrequency: "weekly"`; both are part of the page fingerprint. Create ignores them, so
+    after a successful create the page update follows in the same run, with the same partial-failure rule as
+    after a new version.
+  - The three test gaps from `docs/reviews/L3.2-REVIEW.md`, *Third look*: a failed or odd later page, text around the no-datasets line, the list echoed.
+  - `manifests/wpl.json` already exists from the real upload and has the page fingerprint from before this
+    change: the next real run must show WPL as *page changed*, nothing else.
+  - **From the fourth look (30 Nov 2026):** the counts file is written, without the page fingerprint, the
+    moment a create or a new version is confirmed, and written again once the page update succeeds,
+    *instead of only at the end, because a run cut off in between would leave a dataset on Kaggle that every
+    later run refuses*. Straight after a create the page update goes ahead only if the downloaded page says
+    `isPrivate: true`; a missing value stops it there, *instead of being read as public, because the script
+    has just seen Kaggle say the dataset is private*. The README says how to recover by hand.
+- **Done when:** gate green; with the stand-in printing Kaggle's real refusal for a wrong licence name the
+  run stops and keeps the old page fingerprint; create is followed by the page update; the stand-in's
+  downloaded page looks like the real one above.
+- **Verify:** `make test && make pages && make publish-dry && make check`
+
+## L3.8 — fix: wait for Kaggle to finish a new dataset before its page update
+
+- **Lane:** main · **Colour:** 🔴 · **Model · effort:** `opus` · `high`
+- **Owns:** `publish.py`, `tests/**`, `README.md`
+- **Seen on Kaggle, 30 Nov 2026 (PSL, WBBL, BBL):** straight after a create printed its private line, the
+  page download answered `403 Client Error: Forbidden for url: …GetDatasetMetadata` / `You don't have access
+  to this resource.`, exit 1, so each run stopped after its create, as the partial rule says. Within about
+  15 seconds `kaggle datasets status <owner>/<slug>` printed `ready`, the download then worked and said
+  `isPrivate: true`, and a second run sent the page.
+- **Ruling (governor):** after a confirmed create or new version the script waits until
+  `kaggle datasets status` prints `ready` (asking every 15 seconds, for at most 30 minutes) before the page
+  update, *instead of stopping at once, because every create would otherwise need a second run*. Any other
+  final answer, or the time running out, stops as today with the first-step counts file in place. The
+  strict `isPrivate: true` rule after a create is unchanged. Also the test gap from the fifth look (a new
+  version of a public dataset followed by its page update).
+- **Done when:** gate green; the stand-in can answer "not ready" a number of times; the wait is tested
+  without real sleeping.
+- **Verify:** `make test && make pages && make publish-dry && make check`
+
 ## L3.3 — the first upload, private
 
 Run by the governor with the owner present, after the owner has signed in to Kaggle on this laptop

@@ -1,6 +1,8 @@
 """The publish command (L3.2): publish.py. A stand-in `kaggle` program on PATH records every call and exits as told,
 so nothing here reaches Kaggle. The datasets are built from the fixtures in temp dirs; out/, raw/ and the repo's
 manifests/ are never used. Each docstring says what the owner (or a dataset user) would see go wrong if it failed."""
+import csv
+import io
 import json
 import os
 import shutil
@@ -23,13 +25,18 @@ ORDER = ["wbbl", "wpl", "bbl"]  # smallest first: the fixtures hold 1 WBBL, 2 WP
 # flags that would make a dataset public or delete old versions; never in any call of any test
 FORBIDDEN = {"-u", "--public", "-d", "--delete-old-versions"}
 # What kaggle 2.2.5 prints, copied from its source (kaggle/api/kaggle_api_extended.py), so the stand-in says what the
-# real tool says: the 404 hint (1031-1035, printed after the HTTP error by format_http_error), the success lines of
+# real tool says: a page of `datasets list --mine --csv` (1254-1255, 5220-5284, 9153-9168: an optional "Next Page
+# Token = ..." line, the header and a row per dataset, or "No datasets found"), the success lines of
 # create (6235), version (5962), the page update (5494, 5496) and the page download (5499), and the sign-in help
 # that a 401 prints on stdout (1086-1089, first line)
-NOT_FOUND = ("404 Client Error: Not Found for url: https://www.kaggle.com/api/v1/datasets/status/x/y\n\n"
-             "The resource was not found. Check the spelling of the reference you passed.\n"
-             "References are usually '<owner>/<slug>', which you can find in the resource's URL.\n"
-             "To search for one, try 'kaggle search <query>'.\n")
+LISTED = ["ref", "title", "size", "lastUpdated", "downloadCount", "voteCount", "usabilityRating"]
+# what `datasets status` printed on Kaggle for a dataset that does not exist (L3 card, L3.6), exit 0
+# what `datasets status` printed on Kaggle, in full (exit 0 that time): the error, a blank line, then kaggle's whole
+# 403 hint (kaggle_api_extended.py:1025-1030, 1040-1047; L3 card, L3.8; L3.2 review, sixth look)
+STATUS_403 = ("403 Client Error: Forbidden for url: https://api.kaggle.com/v1/datasets.DatasetApiService/"
+              "GetDatasetStatus\n\nYou don't have access to this resource.\n"
+              "If this is a competition, you may need to accept its rules first at\n"
+              "  https://www.kaggle.com/competitions/<competition>/rules\n")
 CREATED = "Your private Dataset is being created. Please check progress at https://www.kaggle.com/datasets/x/y\n"
 VERSIONED = "Dataset version is being created. Please check progress at https://www.kaggle.com/datasets/x/y\n"
 UPDATED = "updating dataset metadata\nsuccessfully updated dataset metadata\n"
@@ -46,7 +53,12 @@ with open(os.environ["STAND_IN_LOG"], "a", encoding="utf-8") as fh:
     fh.write(json.dumps(args) + "\\n")
 with open(os.environ["STAND_IN_ENV"], "a", encoding="utf-8") as fh:
     fh.write(json.dumps([k for k in ("VERBOSE", "VERBOSE_OUTPUT") if k in os.environ]) + "\\n")
-name = args[1] if len(args) > 1 else args[0] if args else ""
+rest = args[1:] if args[:1] == ["-W"] else args
+with open(os.environ["STAND_IN_PLAN"], encoding="utf-8") as fh:
+    if json.load(fh).get("outdated") and args[:1] != ["-W"] and args != ["--version"]:
+        # kaggle prints its out-of-date warning on stdout unless -W is given (kaggle/cli.py:46-50, 78; ext:9999)
+        sys.stdout.write("Warning: Looks like you're using an outdated `kaggle` version (installed: 2.2.5)\\n")
+name = rest[1] if len(rest) > 1 else rest[0] if rest else ""
 if name == "metadata" and "--update" in args:
     name = "metadata --update"
     with open(os.path.join(args[args.index("-p") + 1], "dataset-metadata.json"), encoding="utf-8") as fh:
@@ -58,6 +70,20 @@ with open(os.environ["STAND_IN_PLAN"], encoding="utf-8") as fh:
 step = plan.get(name, {})
 if step.get("when", "") not in " ".join(args):
     step = plan.get("default:" + name, {})
+if name == "metadata --update" and page.get("licenses") != plan["accepted licence"]:
+    # what Kaggle answered on 30 Nov 2026 to a page update with any other licence name (L3 card, L3.7)
+    step = {"stdout": "updating dataset metadata\\nYou've specified an invalid license\\n", "exit": 1}
+if "answers" in step:  # `datasets status`: the n-th call with these arguments gets the n-th answer, then the last
+    with open(os.environ["STAND_IN_LOG"], encoding="utf-8") as fh:
+        n = sum(1 for line in fh if json.loads(line) == args) - 1
+    step = {**step, **step["answers"][min(n, len(step["answers"]) - 1)]}
+if "pages" in step:  # `datasets list -p <n>`: page n of the plan, then kaggle's empty-page line
+    n = int(args[args.index("-p") + 1])
+    entry = step["pages"][n - 1] if n <= len(step["pages"]) else "No datasets found\\n"
+    if isinstance(entry, dict):  # a page that fails or prints something else
+        step = {**step, **entry}
+    else:
+        sys.stdout.write(entry)
 if "write" in step:
     folder = args[args.index("-p") + 1]
     os.makedirs(folder, exist_ok=True)
@@ -71,9 +97,30 @@ sys.exit(step.get("exit", 0))
 """
 
 
+def listing(refs, more=False):
+    """A page of `kaggle datasets list --mine --csv` as kaggle 2.2.5 prints it, with a page token when `more`."""
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow(LISTED)
+    for ref in refs:
+        w.writerow([ref, "A title, with a comma", "1024", "2026-11-30 10:00:00.000000", "0", "0", "0.0"])
+    return ("Next Page Token = CAEQAQ\n" if more else "") + buf.getvalue()
+
+
+# the licence name Kaggle's download reports and its page update accepts, seen 30 Nov 2026 (L3 card, L3.7)
+KAGGLE_LICENCE = [{"name": "ODC Attribution License (ODC-By)"}]
+
+
 def downloaded(**info):
-    """A downloaded page as kaggle 2.2.5 writes it: {"info": {...}}, for the dataset of the call by default."""
-    return json.dumps({"info": {"title": "x", "ownerUser": "<OWNER>", "datasetSlug": "<SLUG>", **info}})
+    """A downloaded page as kaggle 2.2.5 wrote it for the real WPL dataset on 30 Nov 2026 (L3 card, L3.7): {"info":
+    {...}} with the fields seen, for the dataset of the call by default. `isPrivate` is left out unless given, as
+    kaggle leaves out a false one."""
+    return json.dumps({"info": {
+        "ownerUser": "<OWNER>", "datasetSlug": "<SLUG>", "title": "WPL Complete Dataset (2023 - 2026)",
+        "subtitle": "WPL, ball by ball, 2023 to 2026: 88 matches, 20,656 deliveries",
+        "description": "### What is in it",
+        "keywords": ["cricket", "sports", "tabular"], "licenses": KAGGLE_LICENCE,
+        "expectedUpdateFrequency": "not specified", "usabilityRating": 0.625, **info}})
 
 
 PRIVATE = downloaded(isPrivate=True)  # what kaggle 2.2.5 downloads for a private dataset
@@ -85,9 +132,11 @@ def pinned():
         return next(line.strip().split("==")[1] for line in fh if line.startswith("kaggle=="))
 
 
-DEFAULT_PLAN = {"status": {"exit": 1, "stderr": NOT_FOUND}, "metadata": {"write": PRIVATE},
+DEFAULT_PLAN = {"list": {"pages": []}, "metadata": {"write": PRIVATE}, "accepted licence": KAGGLE_LICENCE,
                 "--version": {"stdout": f"Kaggle CLI {pinned()}\n"}, "create": {"stdout": CREATED},
-                "version": {"stdout": VERSIONED}, "metadata --update": {"stdout": UPDATED}}
+                "version": {"stdout": VERSIONED}, "metadata --update": {"stdout": UPDATED},
+                # `datasets status` prints the name alone, with no newline (kaggle/cli.py:120; L3 card, L3.8)
+                "status": {"stdout": "ready"}}
 
 
 class StandIn:
@@ -124,7 +173,7 @@ class StandIn:
 
 @pytest.fixture(autouse=True)
 def kaggle(tmp_path, monkeypatch):
-    """The stand-in `kaggle` first on PATH; by default `datasets status` says the dataset is not on Kaggle."""
+    """The stand-in `kaggle` first on PATH; by default the owner's list is empty ("No datasets found")."""
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     exe = bin_dir / "kaggle"
@@ -138,13 +187,30 @@ def kaggle(tmp_path, monkeypatch):
     monkeypatch.setenv("STAND_IN_SENT", str(k.sent_log))
     monkeypatch.setenv("STAND_IN_ENV", str(tmp_path / "kaggle-env.jsonl"))
     monkeypatch.setenv("KAGGLE_USERNAME", OWNER)
+    # no test sleeps: the wait for `ready` is given a clock that moves only when the script sleeps (L3 card, L3.8)
+    k.slept, now = [], [0.0]
+
+    def fake_sleep(seconds):
+        k.slept.append(seconds)
+        now[0] += seconds
+        if len(k.slept) > 500:  # far past the 120 waits of 30 minutes: the wait does not end
+            raise AssertionError("the wait for `ready` never ended")
+    monkeypatch.setattr(publish, "sleep", fake_sleep)
+    monkeypatch.setattr(publish, "clock", lambda: now[0])
     repo_manifests = sorted(os.listdir(os.path.join(ROOT, "manifests")))
     yield k
     for call in k.calls():
         assert not FORBIDDEN & set(call), call
         if call == ["--version"]:
             continue
-        assert call[0] == "datasets" and call[1] in {"create", "version", "metadata", "status"}, call
+        if call[:3] == ["-W", "datasets", "status"]:  # only to wait for `ready` (L3 card, L3.8)
+            assert len(call) == 4 and call[3].startswith(OWNER + "/"), call
+            continue
+        if call[:1] == ["-W"]:  # the owner's list, a page at a time (L3 card, L3.6)
+            assert call[1:6] == ["datasets", "list", "--mine", "--csv", "-p"] and call[6].isdigit(), call
+            assert len(call) == 7, call
+            continue
+        assert call[0] == "datasets" and call[1] in {"create", "version", "metadata"}, call
         if call[1] == "metadata":
             # the page is read and sent through a temp folder, never the upload folder, which is gone afterwards
             folder = call[call.index("-p") + 1]
@@ -234,6 +300,11 @@ def shown(calls):
 VERSION = ["--version"]  # asked once, before anything is sent (L3 card, L3.5, ruling 6)
 
 
+def page(n):
+    """The call that reads page n of the owner's list (L3 card, L3.6)."""
+    return ["-W", "datasets", "list", "--mine", "--csv", "-p", str(n)]
+
+
 def page_update(ref):
     """The calls of a page update: the current page read from Kaggle, then ours sent."""
     return [["datasets", "metadata", ref, "-p", "<tmp>"], ["datasets", "metadata", ref, "-p", "<tmp>", "--update"]]
@@ -241,11 +312,27 @@ def page_update(ref):
 
 def names(calls):
     """Each call by its subcommand (`--version` for the version call)."""
-    return [c[1] if c[0] == "datasets" else c[0] for c in calls]
+    return [c[2] if c[0] == "-W" else c[1] if c[0] == "datasets" else c[0] for c in calls]
 
 
 def our_page(built, key):
     return json.loads((built.out / key / "dataset-metadata.json").read_text(encoding="utf-8"))
+
+
+def sent_page(built, key, private):
+    """Our page as a page update sends it: with the `isPrivate` and the licence the download reported."""
+    return {**our_page(built, key), "isPrivate": private, "licenses": KAGGLE_LICENCE}
+
+
+def created(built, key):
+    """A create and the page update that follows it, because create ignores the Sources line and the update
+    frequency (L3 card, L3.7)."""
+    return [["datasets", "create", "-p", built.folder(key), "-t"]] + waited(built, key) + page_update(built.ref(key))
+
+
+def waited(built, key, times=1):
+    """The `status` calls of the wait for `ready` before a page update (L3 card, L3.8)."""
+    return [["-W", "datasets", "status", built.ref(key)]] * times
 
 
 def test_dry_run_says_new_for_each_and_never_runs_kaggle(built, capsys, monkeypatch):
@@ -258,7 +345,8 @@ def test_dry_run_says_new_for_each_and_never_runs_kaggle(built, capsys, monkeypa
     lines = lines_of(capsys)
     for key in ORDER:
         n = len(read_csv(built.out / key / f"{key}_match_info_data.csv"))
-        assert f"({key}): new — create it on Kaggle, private: not published from here before (matches none → " \
+        assert f"({key}): new — create it on Kaggle, private, then the page update: not published from here " \
+               f"before (matches none → " \
                f"{n:,}, deliveries none → " in outcome_line(lines, key)
     assert [line.split("(")[1].split(")")[0] for line in lines if ": new" in line] == ORDER  # smallest first
     assert "Cricket Complete Dataset (all): not built, skipped (run `make build-all`)" in lines
@@ -278,10 +366,10 @@ def test_dry_run_makes_zero_kaggle_calls_and_needs_no_kaggle(built, kaggle, monk
 def test_new_is_created_private_with_exact_commands_then_its_counts_are_saved(built, kaggle, capsys):
     """A first upload would be made public, convert the files, or the counts would not be saved for the next run."""
     assert built.run() is None
-    # the version, then every new dataset looked up before the first create (L3 card, L3.5, rulings 2 and 6)
-    expected = [VERSION] + [["datasets", "status", built.ref(k)] for k in ORDER] + \
-        [["datasets", "create", "-p", built.folder(k), "-t"] for k in ORDER]
-    assert kaggle.calls() == expected
+    # the version, then the owner's list read once, before the first create (L3 card, L3.5 rulings 2 and 6; L3.6)
+    expected = [VERSION, page(1)] + [c for k in ORDER for c in created(built, k)]
+    assert shown(kaggle.calls()) == expected
+    assert kaggle.sent() == [sent_page(built, k, True) for k in ORDER]
     assert built.published_files() == sorted(f"{k}.json" for k in ORDER)
     for key in ORDER:
         assert (built.published / f"{key}.json").read_bytes() == built.fresh(key)
@@ -293,31 +381,85 @@ def test_new_is_created_private_with_exact_commands_then_its_counts_are_saved(bu
 def test_on_kaggle_without_a_counts_file_is_refused_and_nothing_is_sent(built, kaggle):
     """A lost counts file would let a shrunk build replace the good data on Kaggle (L3 card, L3.5, ruling 2)."""
     built.rebuild_wpl(["1358937"])  # a shrunk build: nothing here can tell
-    kaggle.plan({"status": {"exit": 0, "stdout": "ready\n", "when": "wpl-complete-dataset"}})
+    kaggle.plan({"list": {"pages": [listing(["dummy-owner/other-dataset"], more=True),
+                                     listing(["dummy-owner/wpl-complete-dataset"], more=True)]}})
     message = built.run()
     assert message == "WPL Complete Dataset (wpl): refused — dummy-owner/wpl-complete-dataset is on Kaggle, but " \
                       "manifests/wpl.json is not here: restore manifests/wpl.json from git. Nothing was published."
-    # WBBL is smaller and not on Kaggle, but every lookup comes before the first send, so it was not created either
-    assert kaggle.calls() == [VERSION, ["datasets", "status", built.ref("wbbl")], ["datasets", "status", built.ref("wpl")]]
+    # WBBL is smaller and not on Kaggle, but the list is read before the first send, so it was not created either
+    assert kaggle.calls() == [VERSION, page(1), page(2), page(3)]
     assert built.published_files() == []
 
 
-@pytest.mark.parametrize("answer", [
-    {"exit": 1, "stdout": AUTH_HELP},  # not signed in: the help goes to stdout (kaggle_api_extended.py:1086)
-    {"exit": 1, "stderr": "403 Client Error: Forbidden for url: https://www.kaggle.com/api/v1/x\n\nYou don't have "
-                          "access to this resource.\n"},
-    # a network failure: its text holds a memory address and line numbers with 404 in them (review finding 5)
-    {"exit": 1, "stderr": "ConnectionError: HTTPSConnectionPool(host='www.kaggle.com', port=443): Max retries "
-                          "exceeded (Caused by NewConnectionError('<urllib3.connection.HTTPSConnection object at "
-                          "0x104045a90>: Failed to establish a new connection'))\n  File \"x.py\", line 404\n"},
-    {"exit": 1, "stderr": "404 Client Error: Not Found for url: https://www.kaggle.com/api/v1/x\n"},  # no hint
-    {"exit": 0, "stdout": NOT_FOUND},  # the hint, but exit 0: the dataset is there
-])
-def test_only_kaggles_not_found_line_means_not_on_kaggle(built, kaggle, answer):
-    """A network or sign-in error would be read as "not on Kaggle", and a dataset created (L3 card, L3.5, ruling 5)."""
-    kaggle.plan({"status": answer})
-    assert "Nothing was published." in built.run()
-    assert kaggle.calls() == [VERSION, ["datasets", "status", built.ref("wbbl")]] and built.published_files() == []
+def test_a_dataset_absent_from_every_page_of_the_list_is_created(built, kaggle, capsys):
+    """A dataset Kaggle does not have would never be created, as with `status` answering 403 (L3 card, L3.6)."""
+    near = ["Dummy-Owner/wpl-complete-dataset", "someone-else/wpl-complete-dataset",
+            "dummy-owner/wpl-complete-dataset-2", "dummy-owner/wpl-complete"]  # close is not the same
+    kaggle.plan({"list": {"pages": [listing(near[:2], more=True), listing(near[2:], more=True)]}})
+    assert built.run(only="wpl") is None
+    assert shown(kaggle.calls()) == [VERSION, page(1), page(2), page(3)] + created(built, "wpl")
+    assert built.published_files() == ["wpl.json"]
+    # the owner's list may name private datasets, so it is not printed (L3.2 review, third look, note 3)
+    out = capsys.readouterr().out
+    assert not any(ref in out for ref in near) and "A title, with a comma" not in out
+
+
+ODD = {
+    "listing fails": ({"exit": 1, "stdout": AUTH_HELP}, "failed (exit 1) or did not print a list"),
+    "403 with exit 0": ({"stdout": STATUS_403}, "failed (exit 0) or did not print a list"),
+    "empty output": ({"stdout": ""}, "failed (exit 0) or did not print a list"),
+    "a table, not CSV": ({"stdout": "ref  title\n---  -----\ndummy-owner/x  X\n"}, "did not print a list"),
+    "header only": ({"stdout": ",".join(LISTED) + "\n"}, "did not print a list"),
+    "another header": ({"stdout": "ref,title\ndummy-owner/x,X\n"}, "did not print a list"),
+    # seven columns, as kaggle's, but not its names: another command's output, or a changed kaggle
+    "a header with other names": ({"stdout": listing(["dummy-owner/x"]).replace("ref,title", "id,name", 1)},
+                                  "did not print a list"),
+    "a short row": ({"stdout": ",".join(LISTED) + "\ndummy-owner/x,X\n"}, "did not print a list"),
+    "a ref with no owner": ({"stdout": listing(["wpl-complete-dataset"])}, "did not print a list"),
+    "a warning before the list": ({"stdout": "Warning: Looks like you're using an outdated `kaggle` version\n" +
+                                   listing(["dummy-owner/x"])}, "did not print a list"),
+    "no datasets but exit 1": ({"stdout": "No datasets found\n", "exit": 1}, "failed (exit 1)"),
+    # the no-datasets line with anything else is not kaggle's empty page (L3.2 review, third look, note 2)
+    "a warning, then no datasets": ({"stdout": "Warning: Looks like you're using an outdated `kaggle` version\n"
+                                               "No datasets found\n"}, "did not print a list"),
+    "no datasets, then more": ({"stdout": "No datasets found\nsomething else\n"}, "did not print a list"),
+    # a later page that fails or is odd stops the run like the first (L3.2 review, third look, note 1)
+    "page 2 fails": ({"pages": [listing(["dummy-owner/x"], more=True), {"exit": 1, "stdout": AUTH_HELP}]},
+                     "-p 2` failed (exit 1)"),
+    "page 2 is odd": ({"pages": [listing(["dummy-owner/x"], more=True), {"stdout": "ref  title\n"}]},
+                      "-p 2` failed (exit 0) or did not print a list"),
+    "a page that repeats": ({"pages": [listing(["dummy-owner/x"], more=True)] * 3}, "repeated a dataset"),
+}
+
+
+@pytest.mark.parametrize("case", list(ODD))
+def test_a_failed_or_odd_listing_stops_everything(built, kaggle, case):
+    """An unread list would be taken as "not on Kaggle", and a dataset already there created or a shrunk one sent
+    (L3 card, L3.6)."""
+    step, why = ODD[case]
+    kaggle.plan({"list": step})
+    message = built.run()
+    assert why in message and message.endswith("Nothing was published."), message
+    assert names(kaggle.calls())[0] == "--version" and set(names(kaggle.calls())[1:]) == {"list"}
+    assert built.published_files() == []
+
+
+def test_a_listing_that_never_ends_stops_everything(built, kaggle, monkeypatch):
+    """A list Kaggle keeps paging would be read for ever, or cut short and a dataset on a later page missed."""
+    monkeypatch.setattr(publish, "MOST_PAGES", 3)
+    kaggle.plan({"list": {"pages": [listing([f"dummy-owner/d{n}"], more=True) for n in range(5)]}})
+    assert built.run() == "`kaggle datasets list --mine --csv` had not ended after 3 pages. Nothing was published."
+    assert kaggle.calls() == [VERSION, page(1), page(2), page(3)]
+
+
+def test_the_list_is_read_only_when_a_dataset_is_new(built, kaggle, monkeypatch):
+    """Every run would read the owner's whole list even when nothing new is to be created."""
+    assert built.run() is None
+    kaggle.clear()
+    monkeypatch.setitem(kaggle_page.INFO_MEANING, "venue", "Ground, as Cricsheet names it")
+    kaggle.plan({"list": {"exit": 1}})  # would stop the run if it were read
+    assert built.run() is None
+    assert "list" not in names(kaggle.calls())
 
 
 def test_changed_data_makes_a_new_version_with_a_note(built, kaggle, capsys):
@@ -333,7 +475,8 @@ def test_changed_data_makes_a_new_version_with_a_note(built, kaggle, capsys):
     assert built.run(only="wpl") is None
     # the subtitle's counts changed too, and a version does not carry the title: the page follows the version
     assert shown(kaggle.calls()) == [VERSION, ["datasets", "version", "-p", built.folder("wpl"), "-m",
-                                                "1 new match, up to 2025-02-24", "-t"]] + page_update(built.ref("wpl"))
+                                                "1 new match, up to 2025-02-24", "-t"]] + \
+        waited(built, "wpl") + page_update(built.ref("wpl"))
     assert (built.published / "wpl.json").read_bytes() == built.fresh("wpl")
     # the same matches with a corrected value
     kaggle.clear()
@@ -360,7 +503,7 @@ def test_a_page_text_change_alone_updates_the_page_and_makes_no_version(built, k
     for key in ORDER:
         assert (built.published / f"{key}.json").read_bytes() == built.fresh(key)
     # what was sent is our page plus the current `isPrivate`; the page in out/ is left without it
-    assert kaggle.sent() == [{**our_page(built, k), "isPrivate": True} for k in ORDER]
+    assert kaggle.sent() == [sent_page(built, k, True) for k in ORDER]
     assert all("isPrivate" not in our_page(built, k) for k in ORDER)
 
 
@@ -368,7 +511,7 @@ def test_a_page_text_change_alone_updates_the_page_and_makes_no_version(built, k
     (PRIVATE, True),  # what kaggle writes for a private dataset
     (PUBLIC, False),  # and for a public one: no `isPrivate` key
     (downloaded(isPrivate=False), False),
-])
+], ids=["private", "public, key left out", "public, false"])
 def test_a_page_update_sends_back_who_can_see_the_dataset(built, kaggle, monkeypatch, download, private):
     """A page update would make a private dataset public, or hide a public one (L3 card, Rulings after the build)."""
     assert built.run(only="wpl") is None
@@ -378,7 +521,7 @@ def test_a_page_update_sends_back_who_can_see_the_dataset(built, kaggle, monkeyp
     kaggle.plan({"metadata": {"write": download}})
     assert built.run(only="wpl") is None
     assert shown(kaggle.calls()) == [VERSION] + page_update(built.ref("wpl"))
-    assert kaggle.sent() == [{**our_page(built, "wpl"), "isPrivate": private}]
+    assert kaggle.sent() == [sent_page(built, "wpl", private)]
     # the fingerprint is of our page alone, so the value read from Kaggle does not make it look changed again
     assert json.loads(built.fresh("wpl"))["page_sha256"] != page_before
     assert (built.published / "wpl.json").read_bytes() == built.fresh("wpl")
@@ -435,7 +578,7 @@ def test_an_unreadable_privacy_value_sends_nothing(built, kaggle, monkeypatch, c
     {"stdout": "", "exit": 2, "stderr": "boom\n"},  # unreadable
     {"stdout": f"Kaggle CLI {pinned()}\n", "exit": 1},  # the right text, but the command failed
 ])
-@pytest.mark.parametrize("download", [PUBLIC, PRIVATE])
+@pytest.mark.parametrize("download", [PUBLIC, PRIVATE], ids=["public", "private"])
 def test_a_page_update_needs_the_pinned_kaggle_version(built, kaggle, monkeypatch, capsys, version, download):
     """The downloaded page would be read by another kaggle version's rules, and a missing value taken as public."""
     assert built.run(only="wpl") is None
@@ -477,7 +620,7 @@ def test_the_pinned_version_is_read_from_requirements_publish(built, kaggle, mon
     monkeypatch.setattr(publish, "PINS", str(pins))
     kaggle.plan({"--version": {"stdout": "Kaggle CLI 9.8.7\n"}, "metadata": {"write": PUBLIC}})
     assert built.run(only="wpl") is None
-    assert kaggle.sent() == [{**our_page(built, "wpl"), "isPrivate": False}]
+    assert kaggle.sent() == [sent_page(built, "wpl", False)]
     for text in ("six==1.0\n", "kaggle==1\nkaggle==2\n", "kaggle==\n"):
         kaggle.clear()
         monkeypatch.setitem(kaggle_page.INFO_MEANING, "venue", f"Ground {text!r}")
@@ -500,7 +643,8 @@ def test_a_failed_page_update_after_a_version_leaves_only_the_page_to_retry(buil
     assert "WPL Complete Dataset (wpl): the new version was sent, but the page update failed. manifests/wpl.json " \
            "now holds the new data with the old page fingerprint, so the next run sends only the page." in message
     assert shown(kaggle.calls()) == [VERSION, ["datasets", "version", "-p", built.folder("wpl"), "-m",
-                                                "1 new match, up to 2025-02-24", "-t"]] + page_update(built.ref("wpl"))
+                                                "1 new match, up to 2025-02-24", "-t"]] + \
+        waited(built, "wpl") + page_update(built.ref("wpl"))
     saved = json.loads((built.published / "wpl.json").read_text(encoding="utf-8"))
     fresh = json.loads(built.fresh("wpl"))
     assert saved == {**fresh, "page_sha256": old["page_sha256"]} and fresh["page_sha256"] != old["page_sha256"]
@@ -685,21 +829,19 @@ def test_all_cricket_goes_last_and_a_stale_parquet_file_is_refused(with_parquet,
 
 def test_a_failed_upload_stops_the_run_and_leaves_the_counts_unchanged(built, kaggle):
     """A dataset Kaggle never got would be marked published, so the next run would skip it."""
-    kaggle.plan({"status": {"exit": 1, "stderr": NOT_FOUND}, "create": {"exit": 1, "stderr": "upload failed\n"}})
+    kaggle.plan({"create": {"exit": 1, "stderr": "upload failed\n"}})
     message = built.run()
     assert "WBBL Complete Dataset (wbbl): the kaggle command failed. Stopped here; manifests/wbbl.json is unchanged" \
         in message
-    assert kaggle.calls() == [VERSION] + [["datasets", "status", built.ref(k)] for k in ORDER] + \
-        [["datasets", "create", "-p", built.folder("wbbl"), "-t"]]
+    assert kaggle.calls() == [VERSION, page(1), ["datasets", "create", "-p", built.folder("wbbl"), "-t"]]
     assert built.published_files() == []
 
 
 def test_a_later_failure_keeps_the_counts_of_what_was_sent_before_it(built, kaggle):
     """The first dataset's counts would be lost, or the third dataset sent after the second failed."""
-    kaggle.plan({"status": {"exit": 1, "stderr": NOT_FOUND},
-                 "create": {"exit": 1, "when": os.path.join("out", "wpl")}})
+    kaggle.plan({"create": {"exit": 1, "when": os.path.join("out", "wpl")}})
     assert "(wpl): the kaggle command failed" in built.run()
-    assert names(kaggle.calls()) == ["--version", "status", "status", "status", "create", "create"]
+    assert names(kaggle.calls()) == ["--version", "list", "create", "status", "metadata", "metadata", "create"]
     assert built.published_files() == ["wbbl.json"]
 
 
@@ -752,7 +894,8 @@ def test_a_failed_page_update_leaves_the_counts_unchanged(built, kaggle, monkeyp
 def test_one_dataset_with_its_key(built, kaggle, capsys):
     """`make publish DATASET=wpl` would send the others too."""
     assert built.run(only="wpl") is None
-    assert names(kaggle.calls()) == ["--version", "status", "create"] and built.published_files() == ["wpl.json"]
+    assert names(kaggle.calls()) == ["--version", "list", "create", "status", "metadata", "metadata"]
+    assert built.published_files() == ["wpl.json"]
     assert built.run(only="nope").startswith("unknown dataset 'nope'")
 
 
@@ -768,7 +911,7 @@ def test_kaggle_never_gets_the_settings_that_print_the_sign_in_token(built, kagg
     monkeypatch.setenv("VERBOSE", "1")
     monkeypatch.setenv("VERBOSE_OUTPUT", "yes")
     assert built.run() is None
-    assert len(kaggle.envs()) == len(kaggle.calls()) == 7 and all(e == [] for e in kaggle.envs())
+    assert len(kaggle.envs()) == len(kaggle.calls()) == 14 and all(e == [] for e in kaggle.envs())
     assert os.environ["VERBOSE"] == "1"  # only kaggle's copy of the environment loses them
 
 
@@ -800,10 +943,14 @@ def test_the_script_has_no_way_to_make_public_delete_or_handle_credentials():
     # kaggle gets a copy of this environment, without the two settings that print the token, and nothing else
     assert src.count("env=") == 1 and "env=quiet" in src and 'LOUD = ("VERBOSE", "VERBOSE_OUTPUT")' in src
     for word in ('"delete"', "'delete'", "shell=True", "os.system", "os.popen", "KAGGLE_KEY",
-                 "KAGGLE_API_TOKEN", "kaggle.json", "access_token", ".kaggle", "import kaggle\n", "import requests",
-                 "urllib", "http.client", "socket"):
+                 "KAGGLE_API_TOKEN", "kaggle.json", "access_token", "/.kaggle", '".kaggle', "import kaggle\n",
+                 "import requests", "urllib", "http.client", "socket"):
         assert word not in src, word
     assert '"create", "-p", folder, "-t"]' in src and '"version", "-p", folder, "-m", note, "-t"]' in src
+    # existence is read from the owner's list, never from `status` (L3 card, L3.6)
+    # `status` is asked only to wait for `ready`, never to decide whether a dataset exists (L3 card, L3.6, L3.8)
+    assert src.count('"status"') == 1 and '["-W", "datasets", "status", ref]' in src
+    assert '["-W", "datasets", "list", "--mine", "--csv", "-p", str(page)]' in src
 
 
 def test_kagglesdk_is_pinned_beside_kaggle():
@@ -814,3 +961,305 @@ def test_kagglesdk_is_pinned_beside_kaggle():
     names = [p.split("==")[0] for p in pins]
     assert names.count("kaggle") == 1 and names.count("kagglesdk") == 1, pins
     assert all("==" in p and p.split("==")[1] for p in pins), pins  # every line an exact version
+
+
+def test_the_version_note_counts_new_matches_from_the_id_lists():
+    """A counts file whose total was edited by hand would give a wrong "N new matches" note (L3.6 leftovers)."""
+    published = {"match_ids": ["a", "b"], "matches": 5, "files_sha256": "old", "page_sha256": "p"}  # total edited
+    fresh = {"match_ids": ["a", "b", "c"], "matches": 3, "files_sha256": "new", "page_sha256": "p", "last_date": "d"}
+    assert publish.decide(fresh, published)[2] == "1 new match, up to d"
+    assert publish.decide({**fresh, "match_ids": ["a", "b"]}, published)[2] == "corrections to existing matches"
+
+
+def test_numbers_for_ids_in_a_hand_edited_counts_file_get_a_plain_message(built, kaggle, capsys):
+    """A hand-edited counts file with ids written as numbers would stop the run with a traceback (L3.6 leftovers)."""
+    assert built.run(only="wpl") is None
+    path = built.published / "wpl.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    path.write_text(json.dumps({**data, "match_ids": [int(i) for i in data["match_ids"]]}), encoding="utf-8")
+    kaggle.clear()
+    capsys.readouterr()
+    assert built.run(only="wpl") == "Nothing was published."
+    assert "(wpl): refused — nothing is published: the published counts file's `match_ids` holds something that is " \
+           "not text: write every id in quotes, as `make pages` does" in outcome_line(lines_of(capsys), "wpl")
+    assert kaggle.calls() == []
+
+
+# --- L3.7: what the first real upload showed ---
+
+def test_a_page_update_sends_the_licence_as_kaggles_download_reports_it(built, kaggle, monkeypatch):
+    """Kaggle refuses a page update with our licence name, so no page would ever be updated (L3 card, L3.7)."""
+    assert built.run(only="wpl") is None
+    kaggle.clear()
+    monkeypatch.setitem(kaggle_page.INFO_MEANING, "venue", "Ground, as Cricsheet names it")
+    assert built.run(only="wpl") is None
+    page = kaggle.sent()[0]
+    assert page["licenses"] == KAGGLE_LICENCE and our_page(built, "wpl")["licenses"] == [{"name": "ODC-BY-1.0"}]
+    assert page["userSpecifiedSources"] == kaggle_page.SOURCES and page["expectedUpdateFrequency"] == "weekly"
+    # another spelling reported by the download is sent as it is, not ours
+    other = [{"name": "Some Other Spelling"}]
+    kaggle.clear()
+    monkeypatch.setitem(kaggle_page.INFO_MEANING, "venue", "Ground, as Cricsheet writes it")
+    kaggle.plan({"metadata": {"write": downloaded(isPrivate=True, licenses=other)}, "accepted licence": other})
+    assert built.run(only="wpl") is None
+    assert kaggle.sent()[0]["licenses"] == other
+
+
+@pytest.mark.parametrize("licences", [None, [], [{}], [{"name": ""}], [{"name": 5}], "ODC-By", [{"name": "x"}, "y"]],
+                         ids=["missing", "empty", "no name", "blank name", "number", "text", "one not a dict"])
+def test_a_downloaded_page_with_no_licence_sends_nothing(built, kaggle, monkeypatch, capsys, licences):
+    """A page update would go out with a licence Kaggle refuses, or with none (L3 card, L3.7)."""
+    assert built.run(only="wpl") is None
+    before = (built.published / "wpl.json").read_bytes()
+    kaggle.clear()
+    monkeypatch.setitem(kaggle_page.INFO_MEANING, "venue", "Ground, as Cricsheet names it")
+    info = json.loads(PRIVATE)["info"]
+    if licences is None:
+        del info["licenses"]
+    else:
+        info["licenses"] = licences
+    kaggle.plan({"metadata": {"write": json.dumps({"info": info})}})
+    capsys.readouterr()
+    assert "(wpl): the kaggle command failed" in built.run(only="wpl")
+    assert f"the downloaded page of {built.ref('wpl')} has no licence, so the page was not sent" in \
+        capsys.readouterr().out
+    assert kaggle.sent() == [] and (built.published / "wpl.json").read_bytes() == before
+
+
+def test_kaggles_refusal_of_a_licence_stops_the_run_and_keeps_the_old_page_fingerprint(built, kaggle):
+    """A page Kaggle refused (`You've specified an invalid license`) would be marked as sent (L3 card, L3.7)."""
+    built.rebuild_wpl(["1358937"])
+    assert built.run(only="wpl") is None
+    old = json.loads((built.published / "wpl.json").read_text(encoding="utf-8"))
+    kaggle.clear()
+    built.rebuild_wpl(["1358937", "1469306"])
+    ours = [{"name": "ODC-BY-1.0"}]  # a download that reported our short name: Kaggle's update refuses it
+    kaggle.plan({"metadata": {"write": downloaded(isPrivate=True, licenses=ours)}})
+    assert "the new version was sent, but the page update failed" in built.run(only="wpl")
+    saved = json.loads((built.published / "wpl.json").read_text(encoding="utf-8"))
+    assert saved == {**json.loads(built.fresh("wpl")), "page_sha256": old["page_sha256"]}
+
+
+def test_a_create_is_followed_by_the_page_update_and_a_failed_one_is_retried_alone(built, kaggle, capsys):
+    """The Sources line and the weekly update frequency would never reach Kaggle, which create ignores, or a create
+    whose page failed would be sent again (L3 card, L3.7)."""
+    kaggle.plan({"metadata --update": {"exit": 1}})
+    message = built.run(only="wpl")
+    assert message == "WPL Complete Dataset (wpl): the dataset was created, but the page update failed. " \
+                      "manifests/wpl.json now holds the new data with no page fingerprint, so the next run sends " \
+                      "only the page. Stopped here; the datasets after it were not sent."
+    assert shown(kaggle.calls()) == [VERSION, page(1)] + created(built, "wpl")
+    saved = json.loads((built.published / "wpl.json").read_text(encoding="utf-8"))
+    assert saved == {k: v for k, v in json.loads(built.fresh("wpl")).items() if k != "page_sha256"}
+    kaggle.clear()
+    kaggle.plan({})
+    capsys.readouterr()
+    assert built.run(only="wpl") is None
+    assert "(wpl): page changed" in outcome_line(lines_of(capsys), "wpl")
+    assert shown(kaggle.calls()) == [VERSION] + page_update(built.ref("wpl"))  # no list, no second create
+    assert (built.published / "wpl.json").read_bytes() == built.fresh("wpl")
+
+
+def test_a_page_changed_run_updates_the_page_once(built, kaggle, monkeypatch):
+    """A page-only change would be sent twice: once as the change and once as the follow-up of a send."""
+    assert built.run(only="wpl") is None
+    kaggle.clear()
+    monkeypatch.setitem(kaggle_page.INFO_MEANING, "venue", "Ground, as Cricsheet names it")
+    assert built.run(only="wpl") is None
+    assert names(kaggle.calls()) == ["--version", "metadata", "metadata"] and len(kaggle.sent()) == 1
+
+
+# --- L3.7, from the fourth look ---
+
+@pytest.mark.parametrize("cut", [KeyboardInterrupt, RuntimeError], ids=["Ctrl-C", "a crash"])
+def test_the_counts_file_is_written_as_soon_as_kaggle_confirms_a_create(built, kaggle, monkeypatch, cut):
+    """A run cut off between the create and its page update would leave a dataset on Kaggle with no counts file,
+    which every later run refuses (L3.2 review, fourth look, finding 1)."""
+    real, seen = publish.update_page, []
+
+    def cut_off(*args, **kwargs):
+        seen.append(json.loads((built.published / "wpl.json").read_text(encoding="utf-8")))
+        raise cut("cut off")
+    monkeypatch.setattr(publish, "update_page", cut_off)
+    with pytest.raises(cut):
+        built.run(only="wpl")
+    without_page = {k: v for k, v in json.loads(built.fresh("wpl")).items() if k != "page_sha256"}
+    assert seen == [without_page]  # already written when the page update began
+    assert json.loads((built.published / "wpl.json").read_text(encoding="utf-8")) == without_page
+    assert names(kaggle.calls()) == ["--version", "list", "create", "status"]
+    # the next run finishes the page alone: no list, no second create
+    monkeypatch.setattr(publish, "update_page", real)
+    kaggle.clear()
+    assert built.run(only="wpl") is None
+    assert shown(kaggle.calls()) == [VERSION] + page_update(built.ref("wpl"))
+    assert (built.published / "wpl.json").read_bytes() == built.fresh("wpl")
+
+
+def test_the_counts_file_is_written_as_soon_as_kaggle_confirms_a_version(built, kaggle, monkeypatch):
+    """A run cut off after a new version would send the same data again next time (fourth look, finding 1)."""
+    built.rebuild_wpl(["1358937"])
+    assert built.run(only="wpl") is None
+    old = json.loads((built.published / "wpl.json").read_text(encoding="utf-8"))
+    kaggle.clear()
+    built.rebuild_wpl(["1358937", "1469306"])
+    real = publish.update_page
+
+    def crash(*args, **kwargs):
+        raise RuntimeError("cut off")
+    monkeypatch.setattr(publish, "update_page", crash)
+    with pytest.raises(RuntimeError):
+        built.run(only="wpl")
+    saved = json.loads((built.published / "wpl.json").read_text(encoding="utf-8"))
+    assert saved == {**json.loads(built.fresh("wpl")), "page_sha256": old["page_sha256"]}
+    monkeypatch.setattr(publish, "update_page", real)
+    kaggle.clear()
+    assert built.run(only="wpl") is None
+    assert shown(kaggle.calls()) == [VERSION] + page_update(built.ref("wpl"))  # the page only, no second version
+
+
+@pytest.mark.parametrize("download", [PUBLIC, downloaded(isPrivate=False)], ids=["isPrivate left out", "false"])
+def test_the_page_update_after_a_create_needs_the_download_to_say_private(built, kaggle, capsys, download):
+    """A dataset Kaggle has just created private would be made public by its first page update, if the download
+    left `isPrivate` out at that moment (L3.2 review, fourth look, finding 2)."""
+    kaggle.plan({"metadata": {"write": download}})
+    message = built.run(only="wpl")
+    assert "the dataset was created, but the page update failed" in message
+    assert f"{built.ref('wpl')} was just created private, but its downloaded page does not say `isPrivate: true`, " \
+           f"so the page was not sent" in capsys.readouterr().out
+    assert shown(kaggle.calls()) == [VERSION, page(1), ["datasets", "create", "-p", built.folder("wpl"), "-t"]] + \
+        waited(built, "wpl") + page_update(built.ref("wpl"))[:1] and kaggle.sent() == []
+    saved = json.loads((built.published / "wpl.json").read_text(encoding="utf-8"))
+    assert "page_sha256" not in saved
+    # a later run is an ordinary page update, where the usual rule reads the download (L3 card, L3.7)
+    kaggle.clear()
+    assert built.run(only="wpl") is None
+    assert kaggle.sent() == [sent_page(built, "wpl", False)]
+
+
+def test_the_page_update_after_a_create_goes_ahead_when_the_download_says_private(built, kaggle):
+    """A dataset just created would never get its page, though Kaggle says it is private."""
+    assert built.run(only="wpl") is None  # the stand-in downloads `isPrivate: true` by default
+    assert kaggle.sent() == [sent_page(built, "wpl", True)]
+    assert (built.published / "wpl.json").read_bytes() == built.fresh("wpl")
+
+
+def test_several_licences_are_sent_exactly_as_reported(built, kaggle, monkeypatch):
+    """Only the first of several licences would be sent back, or their order changed (fourth look, note 4)."""
+    assert built.run(only="wpl") is None
+    kaggle.clear()
+    monkeypatch.setitem(kaggle_page.INFO_MEANING, "venue", "Ground, as Cricsheet names it")
+    two = [{"name": "ODC Attribution License (ODC-By)"}, {"name": "Other (specified in description)"}]
+    kaggle.plan({"metadata": {"write": downloaded(isPrivate=True, licenses=two)}, "accepted licence": two})
+    assert built.run(only="wpl") is None
+    assert kaggle.sent()[0]["licenses"] == two
+
+
+# --- L3.8: wait for Kaggle to finish before the page update ---
+
+PROCESSING = ["not_yet_persisted", "blobs_received", "blobs_decompressed", "blobs_copied_to_sds",
+              "individual_blobs_compressed", "reprocessing"]  # kagglesdk 0.1.38 DatabundleVersionStatus, lower case
+
+
+def test_the_page_update_waits_until_kaggle_says_ready(built, kaggle, capsys):
+    """Every create would stop at its page download (403 while Kaggle is processing) and need a second run (L3 card,
+    L3.8)."""
+    kaggle.plan({"status": {"answers": [{"stdout": "blobs_received"}, {"stderr": STATUS_403, "exit": 1},
+                                        {"stdout": STATUS_403}, {"stdout": "ready"}]}})
+    assert built.run(only="wpl") is None
+    assert shown(kaggle.calls()) == [VERSION, page(1), ["datasets", "create", "-p", built.folder("wpl"), "-t"]] + \
+        waited(built, "wpl", 4) + page_update(built.ref("wpl"))
+    assert kaggle.slept == [15, 15, 15]  # asked every 15 seconds
+    assert kaggle.sent() == [sent_page(built, "wpl", True)]
+    assert (built.published / "wpl.json").read_bytes() == built.fresh("wpl")
+    out = capsys.readouterr().out
+    assert f"{built.ref('wpl')} is not ready yet (blobs_received); asking again in 15 seconds" in out
+
+
+@pytest.mark.parametrize("answer", [{"stdout": v} for v in PROCESSING] +
+                         [{"stdout": STATUS_403}, {"stderr": STATUS_403, "exit": 1}],
+                         ids=PROCESSING + ["403, exit 0", "403, exit 1"])
+def test_each_still_processing_answer_keeps_waiting(built, kaggle, answer):
+    """A dataset Kaggle is still processing would be treated as failed, and its page left for a second run."""
+    kaggle.plan({"status": {"answers": [answer, {"stdout": "ready"}]}})
+    assert built.run(only="wpl") is None
+    assert kaggle.slept == [15] and len(kaggle.sent()) == 1
+
+
+@pytest.mark.parametrize("answer", [
+    {"stdout": "failed"}, {"stdout": "deleted"}, {"stdout": "Ready"}, {"stdout": "ready\nmore"}, {"stdout": ""},
+    {"stdout": "ready", "exit": 1}, {"stdout": "blobs_received", "exit": 1}, {"stdout": "processing"},
+    {"stdout": AUTH_HELP, "exit": 1}, {"stderr": "403 Client Error: Forbidden for url: x\n", "exit": 1},
+    # the card's shortened two-line quote is not what kaggle prints (L3.2 review, sixth look)
+    {"stdout": "403 Client Error: Forbidden for url: x\nYou don't have access to this resource.\n"},
+    {"stdout": STATUS_403.replace("accept its rules", "accept the rules")},
+    {"stdout": STATUS_403 + "and more\n"},
+    {"stdout": STATUS_403.replace("403 Client Error", "500 Server Error")},
+], ids=["failed", "deleted", "Ready", "ready and more", "nothing", "ready, exit 1", "processing value, exit 1",
+        "an unknown value", "not signed in", "403 without Kaggle's line", "403 in two lines", "403 hint changed",
+        "403 and more", "500 with the 403 hint"])
+def test_any_other_status_stops_at_once_with_the_first_counts_file_kept(built, kaggle, capsys, answer):
+    """A failed or unknown state would be waited on for 30 minutes, or the page sent anyway (L3 card, L3.8)."""
+    kaggle.plan({"status": answer})
+    message = built.run(only="wpl")
+    assert "the dataset was created, but the page update failed" in message
+    out = capsys.readouterr().out
+    assert f"`kaggle datasets status {built.ref('wpl')}` said " in out and "so the page was not sent" in out
+    assert kaggle.slept == [] and kaggle.sent() == []
+    assert names(kaggle.calls()) == ["--version", "list", "create", "status"]  # no download
+    saved = json.loads((built.published / "wpl.json").read_text(encoding="utf-8"))
+    assert "page_sha256" not in saved
+    kaggle.clear()
+    kaggle.plan({})
+    assert built.run(only="wpl") is None and names(kaggle.calls()) == ["--version", "metadata", "metadata"]
+
+
+def test_the_wait_ends_after_30_minutes(built, kaggle, capsys):
+    """A dataset Kaggle never finishes would hold the run for ever (L3 card, L3.8)."""
+    kaggle.plan({"status": {"stdout": "blobs_received"}})
+    message = built.run(only="wpl")
+    assert "the dataset was created, but the page update failed" in message
+    assert f"{built.ref('wpl')} was still not ready after 30 minutes (last: 'blobs_received'), so the page was not " \
+           f"sent" in capsys.readouterr().out
+    assert kaggle.slept == [15] * 120 and names(kaggle.calls()).count("status") == 121  # at 0, 15, ..., 1,800 s
+    assert kaggle.sent() == [] and "page_sha256" not in json.loads((built.published / "wpl.json").read_text())
+
+
+def test_a_new_version_waits_too_and_a_page_only_run_does_not(built, kaggle, monkeypatch):
+    """A new version's page update would fail the same way while Kaggle processes it; a page-only change has nothing
+    to wait for."""
+    built.rebuild_wpl(["1358937"])
+    assert built.run(only="wpl") is None
+    kaggle.clear()
+    kaggle.slept.clear()
+    built.rebuild_wpl(["1358937", "1469306"])
+    kaggle.plan({"status": {"answers": [{"stdout": "reprocessing"}, {"stdout": "ready"}]}})
+    assert built.run(only="wpl") is None
+    assert names(kaggle.calls()) == ["--version", "version", "status", "status", "metadata", "metadata"]
+    assert kaggle.slept == [15]
+    kaggle.clear()
+    monkeypatch.setitem(kaggle_page.INFO_MEANING, "venue", "Ground, as Cricsheet names it")
+    assert built.run(only="wpl") is None
+    assert "status" not in names(kaggle.calls())
+
+
+def test_a_new_version_of_a_public_dataset_is_followed_by_its_page_update(built, kaggle):
+    """Once the owner has made a dataset public, a weekly version's page update would be refused by the rule meant
+    only for the update right after a create, or would make it private again (L3.2 review, fifth look, note 1)."""
+    built.rebuild_wpl(["1358937"])
+    assert built.run(only="wpl") is None
+    kaggle.clear()
+    built.rebuild_wpl(["1358937", "1469306"])
+    kaggle.plan({"metadata": {"write": PUBLIC}})  # made public by the owner: kaggle leaves `isPrivate` out
+    assert built.run(only="wpl") is None
+    assert names(kaggle.calls()) == ["--version", "version", "status", "metadata", "metadata"]
+    assert kaggle.sent() == [sent_page(built, "wpl", False)]
+    assert (built.published / "wpl.json").read_bytes() == built.fresh("wpl")
+
+
+def test_the_status_call_passes_w_so_kaggles_warning_does_not_count(built, kaggle):
+    """Once a newer kaggle is out, 2.2.5's out-of-date warning before `ready` would stop every page update (L3.2
+    review, sixth look)."""
+    kaggle.plan({"outdated": True})
+    assert built.run(only="wpl") is None
+    assert waited(built, "wpl") == [c for c in kaggle.calls() if names([c]) == ["status"]]
+    assert len(kaggle.sent()) == 1

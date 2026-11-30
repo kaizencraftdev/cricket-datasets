@@ -620,3 +620,22 @@ def test_the_counts_file_lists_every_match_id_sorted_one_per_line(pages):
         text = (pages / "manifests" / f"{key}.json").read_text(encoding="utf-8")
         assert all(f'\n    "{i}"' in text for i in ids), key  # one id per line, so a diff shows each match
     assert counts(pages, "all")["match_ids"] == FIXTURE_IDS  # every fixture, in text order
+
+
+# --- L3.7: the Sources line and the update frequency are on the page, in its fingerprint ---
+
+def test_the_page_carries_the_sources_line_and_a_weekly_update(pages, built, monkeypatch):
+    """Kaggle's Sources box would stay empty and the page would say "not specified" for updates (L3 card, L3.7)."""
+    out, toml = built
+    for key in KEYS:
+        m = meta(out, key)
+        assert m["userSpecifiedSources"].startswith("Cricsheet (https://cricsheet.org)"), key
+        assert "ODC-By" in m["userSpecifiedSources"] and m["expectedUpdateFrequency"] == "weekly", key
+    before = {k: counts(out, k)["page_sha256"] for k in KEYS}
+    monkeypatch.setattr(kaggle_page, "SOURCES", kaggle_page.SOURCES + ".")
+    kaggle_page.main(str(out), datasets_path=str(toml))
+    after_sources = {k: counts(out, k)["page_sha256"] for k in KEYS}
+    assert all(after_sources[k] != before[k] for k in KEYS)
+    monkeypatch.setattr(kaggle_page, "FREQUENCY", "daily")
+    kaggle_page.main(str(out), datasets_path=str(toml))
+    assert all(counts(out, k)["page_sha256"] != after_sources[k] for k in KEYS)
