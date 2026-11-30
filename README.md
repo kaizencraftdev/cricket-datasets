@@ -78,8 +78,8 @@ holds the owner name.
 ## Publishing
 
 Install Kaggle's command-line tool once (`python3 -m pip install -r requirements-publish.txt`; building does not need
-it), and sign in with Kaggle's own login command, `kaggle auth login`, typed by the owner. This repo never handles
-the Kaggle key.
+it), and sign in with Kaggle's own login command, `kaggle auth login`, typed by the owner. On the laptop this repo
+never handles the Kaggle key; the weekly run on GitHub gets it from the repo's secrets (see below).
 
 `KAGGLE_USERNAME=<name> make publish-dry` runs the full quality check (and, for the all-cricket set, also requires
 every Parquet file and compares it with its CSV), writes the pages again, and prints one line per dataset: what would
@@ -137,6 +137,50 @@ by hand; the next run then sends only what differs.
 
 `DATASET=wpl` acts on one dataset (naming one that is not built fails). Datasets start private: the owner looks at
 each one and makes it public on Kaggle's site. Nothing here makes a dataset public or deletes a dataset or a version.
+
+## The weekly run
+
+Every Monday at 03:17 UTC, GitHub runs `.github/workflows/publish.yml` on `main`: it checks out the branch's newest
+commit, installs its packages from `requirements-publish.lock`, downloads Cricsheet, builds every dataset and its
+Parquet files, runs the tests, prints the dry run, then runs `make publish`, with the same checks and rules as on the
+laptop, so only new and changed datasets are sent, private. It signs in to Kaggle with the repo
+secrets `KAGGLE_USERNAME` and `KAGGLE_KEY`, which only the sign-in check and the publish step get (the dry run gets
+the owner name, for the page ids). The run's summary page shows the dry run's and the publish's lines, with the owner
+name written `<owner>`.
+
+- **Sign-in check:** on a real run, just before `make publish`, the run reads the owner's Kaggle list (printing none
+  of it) and stops with "Kaggle sign-in failed: check the KAGGLE_USERNAME and KAGGLE_KEY secrets" if that fails.
+- **Run it now:** Actions → *publish* → *Run workflow*. A real run starts only from `main`; from any other branch it
+  stops in its first step. Tick **dry_run** to see what would be sent, from any branch; nothing is sent and nothing
+  is committed.
+- **Where the counts go:** after the publish step, whether it succeeded or failed, the run commits the changed
+  `manifests/*.json`, and nothing else, straight to `main`, as `github-actions[bot]`. That push does not start
+  another run, nor the tests. The run also keeps those files for 30 days, as *counts-files* on its page, in case the
+  push fails.
+- **One at a time:** a run started while another is going waits for it; an upload is never cancelled. The publish
+  step stops after 4 hours, the whole run after 5.
+- **A failed run** means nothing wrong was published: every check runs before anything is sent, and a dataset's
+  counts file is saved only once Kaggle has taken it. Read the log of the step that failed, then *Re-run jobs* or
+  *Run workflow* again: either starts from the newest counts files, and sends only what still differs. If the last
+  step says the counts files were *not saved*, Kaggle has data that `manifests/` does not describe: a new version is
+  simply sent again next time, but a new dataset is refused as "on Kaggle" until its counts file is put back, from
+  the run's *counts-files* (copy that dataset's file into `manifests/` and commit it).
+- **Schedules run only from `main`.** GitHub turns a schedule off after 60 days with no activity in the repo, and
+  emails the owner; turn it back on under Actions. A week with new matches commits counts files, which should count
+  as activity (not yet seen); nothing else here keeps it alive.
+- **The packages** are installed with `pip install --require-hashes`, so every package, with the ones the Kaggle tool
+  pulls in, is the exact file that was checked. After changing `requirements.txt`, `requirements-publish.txt` or the
+  pytest version in the workflows, make the lock again with [uv](https://docs.astral.sh/uv/) and commit it:
+
+  ```
+  echo "pytest==9.2.0" | uv pip compile --no-cache --generate-hashes --python-platform x86_64-unknown-linux-gnu \
+    --python-version 3.13 requirements.txt requirements-publish.txt - -o requirements-publish.lock
+  ```
+
+  then put back the three comment lines at its top. `make test` checks that the lock and the requirement files agree.
+
+`.github/workflows/test.yml` runs `make test` on every pull request and on every push to `dev` and `main`, with no
+secrets. The bot's counts commits do not start it, because a push made with the run's own token starts no run.
 
 ## The all-cricket dataset
 
