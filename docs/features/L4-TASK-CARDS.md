@@ -1,0 +1,94 @@
+# L4 — the weekly schedule — task cards
+
+Spec: `docs/DESIGN.md` → *How one run works*, build order step 5. Everything here is a 🔴 red zone: it runs
+unattended with the owner's Kaggle key.
+
+## Decisions (governor, 1 Dec 2026; the owner handed these choices over on 30 Nov 2026)
+
+- **When:** every Monday at 03:17 UTC (first written as 03:00; moved off the top of the hour, when GitHub
+  warns runs can be late or dropped), plus a manual "Run workflow" button with a dry-run switch, *instead of
+  daily, because Cricsheet adds matches in batches and a 2 GB upload a day is wasteful*.
+- **Where the counts go:** the job commits the changed `manifests/*.json` straight to `main`, as the
+  `github-actions` bot, *instead of opening a pull request each week, because the next run must compare
+  against what was really published and a waiting pull request would leave it comparing against stale
+  counts*. This is the one exception to "nothing reaches `main` except by pull request", and it covers those
+  files only.
+- **Sign-in:** the two repo secrets that already exist, `KAGGLE_USERNAME` and `KAGGLE_KEY`, given only to the
+  step that publishes.
+- **Schedules only run from the default branch**, so nothing is live until `dev` is merged into `main`.
+
+## §1 Order
+
+- **L4.1** — the two workflows
+- **L4.2** — the first runs on GitHub: a manual dry run, then a manual real run, watched by the governor
+
+## L4.1 — the weekly job and the test job
+
+- **Lane:** main · **Colour:** 🔴 · **Model · effort:** `opus` · `high`
+- **Owns:** `.github/workflows/**`, `Makefile`, `README.md`, `tests/**`
+- **Read first:** `AGENTS.md`, `docs/DESIGN.md` (*How one run works*, *What the first real uploads showed*),
+  `README.md`, `Makefile`, `publish.py` (its docstring and `main`), `requirements.txt`,
+  `requirements-publish.txt`
+- **Build:**
+  - **`.github/workflows/publish.yml`** — on the schedule above and on the manual button (input `dry_run`,
+    a yes/no switch, default no). One job, one run at a time (a second run waits, it is not cancelled),
+    with a time limit. Steps: check out; Python 3.13; install `requirements.txt`, `requirements-publish.txt`
+    and pytest; `make fetch`; `make build`; `make build-all`; `make parquet`; `make test`; then
+    `make publish-dry` always, and `make publish` unless the dry-run switch is on. Afterwards, whether the
+    publish step succeeded or failed, if any `manifests/*.json` changed it commits exactly those files to the
+    branch the job ran on, with a message naming the datasets, and pushes (a failed publish can still have
+    saved a first-step counts file, and losing it would strand that dataset). The job fails if the publish
+    step failed.
+  - The Kaggle secrets are in the environment of the publish step only, never of the fetch, build or test
+    steps, and never echoed. The job's GitHub permission is `contents: write` and nothing else. No step runs
+    code from outside this repo except the pinned actions and the pinned pip requirements. Actions are pinned
+    to a full commit id with the version in a comment; look the ids up (`env -u GITHUB_TOKEN gh api
+    repos/actions/checkout/git/ref/tags/<tag>` and the same for `actions/setup-python`), do not guess them.
+  - Confirm from the kaggle 2.2.5 source (install it in a throwaway environment outside the repo; never use
+    the repo's `.venv`, which is signed in) that `KAGGLE_USERNAME` and `KAGGLE_KEY` in the environment sign
+    the tool in, cite file and line, and say so in the note. If they do not, stop and say what it needs.
+  - A push of counts files must not start another publish run, and the schedule must not depend on it.
+  - **`.github/workflows/test.yml`** — on every pull request and on pushes to `dev` and `main`: install
+    `requirements.txt` and pytest, run `make test`. No secrets, read-only permission.
+  - **`README.md`** — a short "The weekly run" section: when it runs, the button, the dry-run switch, where
+    the counts go, what a failed run means (nothing wrong was published; read the log; run again).
+  - **A test** that reads the two workflow files as text and pins the dangerous parts: the secrets appear
+    only in the publish step; permissions are as above; every `uses:` is pinned to a 40-character id; the
+    schedule line; `make publish` is skipped when the dry-run switch is on; the commit step adds only
+    `manifests/*.json`. Standard library only (no YAML library).
+- **Done when:** `make test` green; the workflow files pass `actionlint` if it can be installed outside the
+  repo (say if it could not); nothing was pushed or run on GitHub; no git writes.
+- **Verify:** `make test`
+
+## L4.3 — fix round: the weekly job cannot go green on a failure or publish from the wrong place
+
+- **Lane:** main · **Colour:** 🔴 · **Model · effort:** `opus` · `high`
+- **Owns:** `.github/workflows/**`, `requirements-publish.lock` (new), `README.md`, `tests/**`
+- **Read first:** `docs/reviews/L4.1-REVIEW.md`
+- **Build** (governor's rulings on the L4.1 review, 1 Dec 2026):
+  - **1:** the tests pin what makes a failed publish fail the job (the shell, the exit line, no
+    `continue-on-error`).
+  - **2:** checkout takes the branch's newest commit, not the commit of the event, so a re-run or a run that
+    waited starts from the newest counts files.
+  - **3:** a real run from anything but `main` fails in its first step, with a plain message; a dry run may
+    run from any branch. *Instead of an environment limited to `main`, because that needs a repo setting
+    only the owner can make; it can be added later.*
+  - **4:** the publish job installs from `requirements-publish.lock`, every package pinned with hashes
+    (`--require-hashes`), generated outside the repo for the runner's Python and platform; a test checks the
+    lock holds the same `kaggle` and `kagglesdk` versions as `requirements-publish.txt`. `requirements.txt`
+    (DuckDB) and pytest are installed the same hash-locked way in that job, in the same or a second lock
+    file. The README says how to regenerate the lock.
+  - **Notes:** the counts files are also kept as a run artifact (action pinned by commit id) in case the
+    push fails; the upload progress bar is filtered out of the summary; the push goes straight to the URL
+    so no token is left in the git config; the test gaps the review lists are closed by pinning the sign-in
+    script and the single-command steps word for word; the README corrections; the schedule moves to
+    03:17 UTC, off the top of the hour.
+- **Done when:** `make test` green; actionlint with shellcheck clean; each mutation the review lists as
+  missed fails a test; nothing pushed or run on GitHub.
+- **Verify:** `make test`
+
+## L4.2 — the first runs on GitHub
+
+Run by the governor once L4.1 is merged into `dev` and `dev` into `main`: a manual run with the dry-run
+switch on (expect all five *unchanged*, no commit), then a manual real run (expect nothing sent unless
+Cricsheet has new matches). What is seen is written into `docs/DESIGN.md`.

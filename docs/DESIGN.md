@@ -1,0 +1,202 @@
+# Design: cricket datasets on Kaggle, kept fresh automatically
+
+Status: steps 1 to 4 of the build order are done; all five datasets are on Kaggle, private, as of
+30 Nov 2026. Step 5, the weekly schedule, is next.
+
+## What we are building
+
+A small public pipeline that turns Cricsheet's open match files into Kaggle datasets and
+keeps them up to date without anyone doing it by hand.
+
+It publishes two kinds of dataset:
+
+- **One flagship:** every match Cricsheet has, all formats, men and women.
+- **Small league datasets:** one per league (WPL, BBL, PSL, ...), because people search
+  Kaggle by league name. Each one links back to the flagship.
+
+## Decisions taken (29 Nov 2026)
+
+| Decision | Choice |
+|---|---|
+| Shape | Flagship plus per-league datasets |
+| Where it runs | GitHub Actions in this repo, proven on the laptop first |
+| How often | Weekly, plus a manual "run now" button for big match days |
+| Existing IPL dataset | Left exactly as it is. It is an older project and is not part of this pipeline for now |
+| First new league | WPL |
+| Code licence / data licence | MIT for the code; ODC-By for the data, credited to Cricsheet |
+
+## How one run works
+
+```mermaid
+flowchart LR
+    A[Download the full<br/>Cricsheet zip] --> B[Rebuild every<br/>table from scratch]
+    B --> C{Quality<br/>checks pass?}
+    C -- no --> X[Stop. Publish nothing.<br/>The run shows as failed.]
+    C -- yes --> D{Anything changed<br/>since last run?}
+    D -- no --> Y[Stop. Nothing to do.]
+    D -- yes --> E[Push new versions<br/>to Kaggle]
+    E --> F[Save the new counts<br/>in this repo]
+```
+
+- **Full rebuild every run.** The job downloads everything and rebuilds everything. It is
+  slower than adding only new matches, but it cannot drift out of sync, and it picks up
+  Cricsheet's corrections to old matches.
+- **The repo remembers the last run.** After each publish the job saves a small counts file
+  per dataset (matches, balls, last match date) in `manifests/`. The next run compares
+  against it. This also gives a public history of every update. In weeks with new
+  matches it keeps the repo active; GitHub pauses a schedule after 60 days with no activity in the repo,
+  so after a long gap with no new matches and no other commits the schedule has to be switched back on by
+  hand.
+- **Only changed datasets are pushed.** If the WPL has no new matches, it gets no new version.
+
+## Quality checks before anything is published
+
+1. **Never shrink.** A dataset with fewer matches than last time is not published.
+2. **Every ball belongs to a match** in the match table, and every match has balls
+   (except the few Cricsheet marks as having none).
+3. **No duplicate matches or balls.**
+4. **Columns are only ever added, never renamed or removed**, so notebooks people build
+   on a dataset keep working.
+
+## What goes in the datasets
+
+**League datasets** follow the layout of the owner's existing IPL dataset, which is the
+template:
+
+- two files, `<league>_match_info_data.csv` and `<league>_match_ball_by_ball_data.csv`,
+  joined on `match_id`
+- the same columns in the same order as the IPL files
+- the same page: title "<League> Complete Dataset (first year - last year)", a subtitle
+  with the counts, then What is in it, Matches per season, the column tables, Good to
+  know, Source and licence
+- CSV only
+
+These columns are added on top of the IPL layout, at the end of each file:
+
+| New column | File | Why |
+|---|---|---|
+| `over`, `ball_in_over` | ball by ball | Whole numbers. The `ball` column (`19.10`) breaks when read as a decimal |
+| `fielder` | ball by ball | Who took the catch or made the run out, for the first dismissal on the ball. Two fielders are joined with ` / `; a substitute is marked `(sub)` |
+| `match_type`, `balls_per_over` | match info | Lets people stack several leagues safely |
+| `stage` | match info | `Final`, `Qualifier 1`, ... for knockout matches, where `match_number` is blank |
+| `striker_id`, `non_striker_id`, `bowler_id` | ball by ball | Cricsheet's permanent player ids. Names change and collide; ids do not |
+
+**The page text is generated from this repo**, not pasted by hand, so the counts in the
+subtitle and the season table are right after every update. (To confirm in step 4 that
+the Kaggle API can update the description and the column descriptions.)
+
+**The flagship** (planned 29 Nov 2026 from the full download: 23,477 matches, 11.8 million
+balls, 19 Dec 2001 to 25 Nov 2026) has three tables.
+
+| Table | Rows | One row is |
+|---|---|---|
+| matches | 23,477 | a match |
+| innings | about 52,000 | one team's innings in a match |
+| ball by ball | 11.8 million | a delivery |
+
+- **Matches** has the league columns plus: international or club; the group within a
+  tournament; the scheduled overs; the last day of the match.
+- **Innings** is new. It holds each innings' runs, wickets and balls, the target a chasing
+  side was set, and the things that belong to an innings and not to a ball: declared,
+  forfeited, super over, and penalty runs given between balls. It closes the penalty-run
+  gap below, and it gives beginners scores without adding up 11.8 million rows.
+  Chosen *instead of squeezing these into the ball file, because none of them happens on a
+  delivery*.
+- **Ball by ball** has the league columns. It is one file per format and gender (11 files:
+  T20, IT20, ODI, one-day domestic, Test, first-class; men and women) *instead of one
+  2 GB file, because few laptops open that comfortably*. The largest is men's first-class,
+  3.8 million rows.
+- **Every file comes as CSV and as Parquet** (a compact format that loads much faster).
+  Parquet is written with DuckDB, the one dependency this adds.
+- **Balls per over** is in the match table (The Hundred has 5, and Cricsheet files it under
+  T20), and super overs are flagged in the innings table.
+- **Wins by an innings** say so in `result_type` instead of `defended`.
+- **No "day of the match" column.** The first draft promised one for Tests; Cricsheet does
+  not record which day a ball was bowled, so it cannot be built.
+
+## The dataset list is one config file
+
+Adding a league means adding one entry: its Kaggle link, its title, and the names Cricsheet
+uses for it. Several leagues changed name over the years, so one league maps to many names.
+Counts in our local copy today:
+
+| League | Cricsheet names | Matches |
+|---|---|---|
+| Women's Premier League | 1 name | 88 |
+| Big Bash League | 1 name | 662 |
+| Women's Big Bash League | 1 name | 519 (552 in the 29 Nov 2026 download) |
+| Pakistan Super League | 1 name | 357 |
+| T20 Blast (England) | NatWest T20 Blast, Vitality Blast, Vitality Blast Men | 1,570 |
+| County Championship | County Championship, Specsavers ..., LV= ... | 1,447 |
+
+89 matches have no competition name at all. They appear in the flagship only.
+IPL matches (1,243) are in the flagship too, but there is no IPL league dataset from this
+pipeline.
+
+## Build order
+
+Each step ends with something the owner can check.
+
+1. **Generalise the IPL script and build the WPL on the laptop.**
+   Check: 88 WPL matches; and, as a test of the script only, its IPL output matches the
+   existing IPL files on every shared column. Nothing is published.
+2. **Add the config file and the name mapping; build BBL, WBBL and PSL.**
+   Check: match counts equal the table above.
+3. **Build the flagship on the laptop.**
+   Check: 22,818 matches or more, all quality checks green.
+4. **Publish from the laptop with one command.**
+   Check: the WPL dataset is live on Kaggle.
+5. **Switch on GitHub Actions:** weekly schedule plus the manual button.
+   Check: a run with no new matches publishes nothing; a run with new matches does.
+
+## Known risks
+
+- **Pushing to this repo from the laptop.** The org rejects the `gh` token on this Mac
+  (its lifetime is over the org's 366-day limit). Plain `git push` may work through the
+  keychain; untested.
+- **Kaggle upload size.** Each new flagship version re-uploads about 2 GB. Fine weekly;
+  to be checked before going more often.
+- **Kaggle link names cannot change later.** Choose each league's link carefully the first
+  time, with no years in it (the old IPL link will always say 2008-2022).
+
+## What the first real uploads showed (30 Nov 2026)
+
+All five datasets were created on Kaggle, private, with Kaggle's command-line tool 2.2.5.
+
+- **Size and time.** The all-cricket dataset (26 files, about 2 GB) uploaded in about 13 minutes from a
+  home connection and Kaggle accepted it without complaint. Parquet files stay Parquet.
+- **Kaggle does not say "not found".** Asking about a dataset that does not exist is answered with "no
+  access". Whether a dataset exists is read from the owner's own dataset list instead.
+- **A new dataset cannot be read for a few seconds.** Kaggle is still processing it, so the page update
+  waits until Kaggle reports it ready.
+- **Creating a dataset does not set everything on its page.** The source text and the update frequency
+  only go in with a page update, so one follows every create.
+- **The licence has two spellings.** Kaggle takes the short name when creating and only its own long name
+  when updating a page, so a page update sends back the spelling Kaggle reports.
+- **A page update sends "public" unless told otherwise.** The publish command reads the dataset's current
+  visibility from Kaggle and sends the same value back; a page update on a private dataset was tried and it
+  stayed private.
+- **A page update replaces** the source text, the collaborator list and possibly a cover image set by hand.
+- **Not yet seen:** a second version of a dataset (whether every file is re-uploaded, whether the source
+  text and update frequency survive it), and whether Kaggle keeps the column descriptions that are sent.
+
+## Known gaps, to settle when the flagship is designed (review of 29 Nov 2026)
+
+- **Penalty runs given between balls** (not on a delivery) are not in the ball file, so a
+  team's ball-by-ball total is 5 runs short in 28 matches (2 in the BBL). They are not
+  added as a made-up ball *instead of inventing a delivery that was never bowled*; the
+  page text says so. An innings table in the flagship is the natural home.
+- **More than two dismissals on one ball** (1 match) and the fielders of a second dismissal
+  (2 matches) are not carried.
+- **A bowl-out win** (2 matches) shows as a tie; to be fixed with the flagship.
+- Only the first player of the match, the first two umpires and the second date are kept,
+  as in the IPL layout.
+
+## Not in the first version
+
+- Whether a four was run rather than hit to the boundary, and player replacements.
+
+- Any change to the existing IPL dataset.
+- Player and squad tables.
+- Starter notebooks for each league.
+- Daily updates.

@@ -221,3 +221,15 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Built datasets and downloaded raw data
+/out/
+/raw/
+# fetch_raw.py's staging folders (they hold a whole download until it is swapped in)
+/raw-new-*/
+# macOS Finder
+.DS_Store
+
+# Agent working files and proof recordings
+.agents/
+.proof/
