@@ -5,7 +5,7 @@ Guidance for AI agents working in this repository. Read `docs/DESIGN.md` first.
 ## Kaizen card
 
 - **What this is:** anyone on Kaggle can download every cricket match, ball by ball, as plain tables that are rebuilt from Cricsheet and refreshed on a schedule.
-- **Stage:** L1 to L4 are done: all five datasets are on Kaggle, private, since 30 Nov 2026, and the weekly schedule is live since 1 Dec 2026 (first runs on GitHub: 2 Dec 2026). Next: watch the first run that has new matches; more leagues are added as entries in `datasets.toml`.
+- **Stage:** L1 to L4 are done: all five datasets are on Kaggle since 30 Nov 2026 (public since 2 Dec 2026), and the weekly schedule is live since 1 Dec 2026 (first runs on GitHub: 2 Dec 2026). Next: watch the first run that has new matches; more leagues are added as entries in `datasets.toml`.
 - **Plan from:** `docs/DESIGN.md` (decisions table, quality checks, build order). The owner approved it on 29 Nov 2026.
 - **Not building:** `docs/DESIGN.md` → *Not in the first version* (29 Nov 2026). The owner's existing IPL dataset on Kaggle is never changed by this repo.
 - **Work lives in:** spec = `docs/DESIGN.md` · task cards `docs/features/<module>-TASK-CARDS.md` (ids `L<n>.<k>`) · handoffs `.agents/handoffs/` (git-ignored) · reviews `docs/reviews/<id>-REVIEW.md`

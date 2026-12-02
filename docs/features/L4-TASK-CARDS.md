@@ -94,3 +94,33 @@ switch on (expect all five *unchanged*, no commit), then a manual real run (expe
 Cricsheet has new matches). What is seen is written into `docs/DESIGN.md`.
 
 **Done, 2 Dec 2026:** both runs were green; see `docs/DESIGN.md` → *What the first runs on GitHub showed*.
+
+## L4.4 — a page with the wrong owner name is never sent
+
+- **Lane:** main · **Colour:** 🔴 · **Model · effort:** `opus` · `high`
+- **Owns:** `publish.py`, `tests/test_publish.py`
+- **Read first:** `publish.py` (`update_page`, `send_data`, `main`), `kaggle_page.py` (how `id` and the link to
+  the all-cricket dataset are written), `tests/test_publish.py`
+- **Why (2 Dec 2026):** the governor re-sent one dataset's page by hand, calling `update_page` on a page file
+  that had been generated with a placeholder owner name. Kaggle accepted it, and the page's link to the
+  all-cricket dataset pointed at the placeholder owner until it was corrected. `make publish` regenerates the
+  pages with the real name first, so the weekly job was not exposed; the function itself had no guard.
+- **Build:** before anything is sent to Kaggle for a dataset (the page update, and a create or new version,
+  which also carry the page file), the page file is checked against the dataset being sent: its `id` must be
+  exactly `<owner>/<slug>` of that dataset, and every `kaggle.com/datasets/<owner>/` link in its description
+  must name that same owner. On a mismatch nothing is sent, a plain line says which file and which names
+  differ, and the run counts as failed. *Instead of only fixing how pages are generated, because the guard
+  belongs where the sending happens, whatever produced the file.*
+- **Tests:** a page with another owner in `id` is refused by the page update, by a create and by a new
+  version, with no kaggle call made; the same for another owner in a description link; a correct page still
+  goes through. Each new check must fail a test when removed.
+- **Done when:** `make test` green; no git writes; nothing sent to Kaggle; the repo's `.venv` not used.
+- **Verify:** `make test`
+- **Rulings on the review** (governor, 2 Dec 2026; `docs/reviews/L4.4-REVIEW.md`, approved with notes):
+  - **1, fixed:** a test now pins that the `id` is compared exactly, capitals included.
+  - **2, not now:** the check stays at send time *instead of also checking every page before the first send,
+    because the weekly run regenerates every page with the real name just before sending, so only a hand call
+    can trip it, and a hand call sends one dataset*.
+  - **3, accepted as limits:** a wrong `KAGGLE_USERNAME` itself, links of other shapes and owner names outside
+    `id` and the description links are not covered; the page generator writes none of them today. A page can
+    no longer link to another owner's dataset; if one ever needs to, this check is the place to allow it.
