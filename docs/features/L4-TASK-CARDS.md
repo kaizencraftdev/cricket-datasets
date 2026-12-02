@@ -92,3 +92,5 @@ unattended with the owner's Kaggle key.
 Run by the governor once L4.1 is merged into `dev` and `dev` into `main`: a manual run with the dry-run
 switch on (expect all five *unchanged*, no commit), then a manual real run (expect nothing sent unless
 Cricsheet has new matches). What is seen is written into `docs/DESIGN.md`.
+
+**Done, 2 Dec 2026:** both runs were green; see `docs/DESIGN.md` → *What the first runs on GitHub showed*.
