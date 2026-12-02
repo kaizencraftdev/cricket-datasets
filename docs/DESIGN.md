@@ -1,7 +1,8 @@
 # Design: cricket datasets on Kaggle, kept fresh automatically
 
-Status: all five steps of the build order are done. All five datasets are on Kaggle, private, since
-30 Nov 2026, and the weekly schedule is live on `main` since 1 Dec 2026. Still to see: a run with new matches.
+Status: all five steps of the build order are done. All five datasets are on Kaggle since 30 Nov 2026 and
+public since 2 Dec 2026, and the weekly schedule is live on `main` since 1 Dec 2026. Still to see: a run with
+new matches.
 
 ## What we are building
 
@@ -178,7 +179,7 @@ All five datasets were created on Kaggle, private, with Kaggle's command-line to
   stayed private.
 - **A page update replaces** the source text, the collaborator list and possibly a cover image set by hand.
 - **Not yet seen:** a second version of a dataset (whether every file is re-uploaded, whether the source
-  text and update frequency survive it), and whether Kaggle keeps the column descriptions that are sent.
+  text and update frequency survive it). Column descriptions: see *What the public pages showed*.
 
 ## What the first runs on GitHub showed (2 Dec 2026)
 
@@ -193,6 +194,25 @@ Two manual runs from `main`, both green.
 - **Not yet seen on GitHub:** a run that sends a new version (the 2 GB upload from GitHub's machine, the
   counts files committed to `main` by the job, and whether the source text and update frequency survive a
   new version). The first week with new matches will show it; the first scheduled run is Monday 7 Dec 2026.
+
+## What the public pages showed (2 Dec 2026)
+
+The owner made all five datasets public on 2 Dec 2026, after a read of every page.
+
+- **Column descriptions are not kept.** They are sent with a create and with every page update, and Kaggle's
+  Column view still shows none, also after a second page update days later. File descriptions are kept. Every
+  column is explained in the tables of the page text, so nothing is missing for a reader; filling several
+  hundred boxes by hand is not planned.
+- **A cover image survives a page update.** Covers were set by hand on Kaggle's site; a page update sent
+  afterwards left the cover in place, so the weekly job does not wipe them.
+- **Kaggle's own cover upload from the command line is too small** (it crops a fixed 560 by 280 corner), so
+  covers stay a by-hand step on the site.
+- **The usability score and its "pending actions" cards lag.** They still listed a cover, file information and
+  provenance as missing after all three were in place.
+- **A page sent by hand carried a placeholder owner name.** One page was re-sent from a local file generated
+  with a placeholder owner, and its link to the all-cricket dataset was wrong until corrected the same day.
+  `make publish` regenerates pages with the real name, so the weekly job was not exposed. The publish command
+  now refuses any page whose owner name does not match the dataset it is sent to.
 
 ## Known gaps, to settle when the flagship is designed (review of 29 Nov 2026)
 
