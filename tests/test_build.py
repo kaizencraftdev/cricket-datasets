@@ -197,13 +197,20 @@ def test_missing_or_empty_raw_folder_has_its_own_message(tmp_path):
 def test_datasets_list_is_complete():
     """A league with a missing field, a repeated prefix or a year in its link could not be published."""
     leagues = build_league.load_datasets()
-    assert {"wpl", "bbl", "wbbl", "psl"} <= set(leagues)
+    assert {"wpl", "bbl", "wbbl", "psl", "ipl"} <= set(leagues)
     prefixes = [v["prefix"] for v in leagues.values()]
     assert len(prefixes) == len(set(prefixes))
+    needed = {"prefix", "kaggle", "title", "competitions"}
     for key, v in leagues.items():
-        assert set(v) == {"prefix", "kaggle", "title", "competitions"}, key
+        # `notes`, `tags` and `changes`, the page extras, are the only optional fields (L5 card, L5.1 and L5.4)
+        assert needed <= set(v) <= needed | {"notes", "tags", "changes"}, key
         assert v["competitions"] and all(isinstance(n, str) and n for n in v["competitions"]), key
-        assert not any(ch.isdigit() for ch in v["kaggle"] + v["title"]), f"{key}: no years in names"
+        assert not any(ch.isdigit() for ch in v["title"]), f"{key}: no years in names"
+        # the IPL's link was made on Kaggle before this repo, with years in it, and cannot change (L5 card, decisions)
+        if key == "ipl":
+            assert v["kaggle"] == "ipl-complete-dataset-2008-2022"
+        else:
+            assert not any(ch.isdigit() for ch in v["kaggle"]), f"{key}: no years in names"
 
 
 def test_new_league_needs_only_a_new_entry(tmp_path):

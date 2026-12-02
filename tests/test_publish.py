@@ -658,6 +658,47 @@ def test_a_failed_page_update_after_a_version_leaves_only_the_page_to_retry(buil
     assert (built.published / "wpl.json").read_bytes() == built.fresh("wpl")
 
 
+def test_a_change_line_sent_in_a_version_whose_page_update_failed_is_not_announced_again(built, kaggle):
+    """The next version would repeat a change line that Kaggle's version history already shows (L5.4 review, ruling
+    6): the counts file saved after the version keeps `changes`."""
+    built.rebuild_wpl(["1358937"])
+    assert built.run(only="wpl") is None
+    kaggle.clear()
+    entries = {k: v for k, v in real_datasets().items() if k in KEYS}
+    entries["wpl"] = {**entries["wpl"], "changes": ["3 Dec 2026: a first change."]}
+    write_toml(built.toml, entries)
+    built.rebuild_wpl(["1358937", "1469306"])
+    kaggle.plan({"metadata --update": {"exit": 1}})
+    assert "the new version was sent, but the page update failed" in built.run(only="wpl")
+    assert ["datasets", "version", "-p", built.folder("wpl"), "-m",
+            "3 Dec 2026: a first change.\n1 new match, up to 2025-02-24", "-t"] in kaggle.calls()
+    assert json.loads((built.published / "wpl.json").read_text(encoding="utf-8"))["changes"] == 1
+    # the next run has corrected data too: a new version, whose note does not repeat the line, then the page
+    kaggle.clear()
+    kaggle.plan({})
+    path = built.out / "wpl" / "wpl_match_info_data.csv"
+    path.write_text(path.read_text(encoding="utf-8").replace("Delhi Capitals", "Delhi Capitals XI"), encoding="utf-8")
+    assert built.run(only="wpl") is None
+    assert shown(kaggle.calls()) == [VERSION, ["datasets", "version", "-p", built.folder("wpl"), "-m",
+                                                "corrections to existing matches", "-t"]] + \
+        waited(built, "wpl") + page_update(built.ref("wpl"))
+    assert (built.published / "wpl.json").read_bytes() == built.fresh("wpl")
+
+
+def test_a_hand_edited_change_count_stops_the_run_before_anything_is_sent(built, kaggle, capsys):
+    """A wrong `changes` in a published counts file would end the weekly run in a traceback (L5.4 review, ruling 1)."""
+    assert built.run(only="wpl") is None
+    path = built.published / "wpl.json"
+    path.write_text(json.dumps({**json.loads(path.read_text(encoding="utf-8")), "changes": "1"}), encoding="utf-8")
+    before = path.read_bytes()
+    kaggle.clear()
+    capsys.readouterr()
+    assert built.run(only="wpl") == "Nothing was published."
+    assert "(wpl): refused — nothing is published: the published counts file's `changes` is not a whole number" in \
+        outcome_line(lines_of(capsys), "wpl")
+    assert kaggle.calls() == [] and path.read_bytes() == before
+
+
 @pytest.mark.parametrize("update", [{"write": downloaded()}, {"write": json.dumps({"info": {}})}])
 def test_a_page_update_that_cannot_be_sent_after_a_version_leaves_the_page_to_retry(built, kaggle, update):
     """A version whose page could not be sent safely, or that Kaggle did not confirm, would be saved as done."""
@@ -969,6 +1010,90 @@ def test_the_version_note_counts_new_matches_from_the_id_lists():
     fresh = {"match_ids": ["a", "b", "c"], "matches": 3, "files_sha256": "new", "page_sha256": "p", "last_date": "d"}
     assert publish.decide(fresh, published)[2] == "1 new match, up to d"
     assert publish.decide({**fresh, "match_ids": ["a", "b"]}, published)[2] == "corrections to existing matches"
+
+
+# --- L5.4: the version note starts with the change lines no version has carried yet ---
+
+LINES = ["1 Jan 2026: the first change.", "2 Feb 2026: the second change.", "3 Mar 2026: the third change."]
+SENT = {"match_ids": ["a"], "matches": 1, "files_sha256": "old", "page_sha256": "p"}
+NEXT = {"match_ids": ["a", "b"], "matches": 2, "files_sha256": "new", "page_sha256": "q", "last_date": "d"}
+
+
+def test_the_version_note_starts_with_the_new_change_lines_oldest_first():
+    """Kaggle's version history would not say what changed in a version that can break someone's code."""
+    assert publish.decide({**NEXT, "changes": 3}, {**SENT, "changes": 1}, LINES) == (
+        "changed", "a new version, then the page update", "1 new match, up to d",
+        "2 Feb 2026: the second change.\n3 Mar 2026: the third change.\n1 new match, up to d")
+
+
+def test_the_version_note_is_as_before_when_no_change_line_is_new():
+    """A change already announced would be repeated in every later version's note."""
+    for published, fresh in (({**SENT, "changes": 3}, {**NEXT, "changes": 3}), (SENT, NEXT)):
+        assert publish.decide(fresh, published, LINES)[2:] == ("1 new match, up to d", "1 new match, up to d")
+    assert publish.decide(NEXT, SENT)[3] == "1 new match, up to d"
+
+
+def test_a_published_counts_file_without_the_field_has_announced_no_change_line():
+    """The first version after a dataset was adopted, or after its first change line, would not carry the line."""
+    assert publish.decide({**NEXT, "changes": 2}, SENT, LINES[:2])[3] == \
+        "1 Jan 2026: the first change.\n2 Feb 2026: the second change.\n1 new match, up to d"
+
+
+def test_a_version_note_longer_than_kaggle_takes_is_cut_at_a_word():
+    """A long change line would make the version fail, be cut in the middle of a word, or push "N new matches" out of
+    the note (L5.4 review, ruling 3: the change lines are cut, the command's own note is kept whole)."""
+    tail = "\n1 new match, up to d"
+    lines = [f"{n} Dec 2026: " + " ".join(["a reasonably long word list"] * 20) + "." for n in range(1, 4)]
+    full = "\n".join(lines)
+    note = publish.decide({**NEXT, "changes": 3}, SENT, lines)[3]
+    assert note.endswith("…" + tail) and publish.NOTE_MOST >= len(note) > publish.NOTE_MOST - 15
+    kept = note[:-len("…" + tail)]
+    assert full.startswith(kept) and full[len(kept)] in " \n" and not kept.endswith(" ")
+    just = "x" * (publish.NOTE_MOST - len(tail))
+    assert publish.decide({**NEXT, "changes": 1}, SENT, [just])[3] == just + tail  # exactly the limit: not cut
+    assert publish.decide({**NEXT, "changes": 1}, SENT, [just + "x"])[3] == "x" * (len(just) - 1) + "…" + tail
+    word = "y" * publish.NOTE_MOST  # no space to cut at: cut in the word, still within the limit
+    assert publish.decide({**NEXT, "changes": 1}, SENT, [word])[3] == "y" * (len(just) - 1) + "…" + tail
+
+
+@pytest.mark.parametrize("value", ["1", 1.0, 1.5, [1], None, True, False, -1])
+def test_a_published_change_count_that_is_not_a_whole_number_is_refused(value):
+    """A hand edit would end the run in a traceback, or announce the wrong lines again (L5.4 review, ruling 1)."""
+    assert publish.decide({**NEXT, "changes": 1}, {**SENT, "changes": value}, LINES[:1]) == (
+        "refused", "nothing is published", "the published counts file's `changes` is not a whole number of zero or "
+        "more: write the number of change lines, as `make pages` does", None)
+    assert publish.decide({**NEXT, "changes": 1}, {**SENT, "changes": 0}, LINES[:1])[0] == "changed"  # 0 is fine
+
+
+def test_a_page_change_alone_sends_no_version_note_though_a_change_line_is_new():
+    """A new change line alone would make a data version with nothing new in it; the page update carries the line."""
+    assert publish.decide({**SENT, "page_sha256": "q", "changes": 1}, SENT, LINES[:1]) == \
+        ("page changed", "update the page text, no new version, keeping who can see it", "only the page text differs",
+         None)
+
+
+def test_a_new_version_sends_the_entrys_new_change_lines_as_its_note(built, kaggle):
+    """The lines in datasets.toml would never reach the version note that `kaggle datasets version` sends."""
+    built.rebuild_wpl(["1358937"])
+    assert built.run(only="wpl") is None
+    kaggle.clear()
+    entries = {k: v for k, v in real_datasets().items() if k in KEYS}
+    entries["wpl"] = {**entries["wpl"], "changes": ["3 Dec 2026: a first change."]}
+    write_toml(built.toml, entries)
+    built.rebuild_wpl(["1358937", "1469306"])
+    assert built.run(only="wpl") is None
+    assert shown(kaggle.calls()) == [VERSION, ["datasets", "version", "-p", built.folder("wpl"), "-m",
+                                                "3 Dec 2026: a first change.\n1 new match, up to 2025-02-24", "-t"]] + \
+        waited(built, "wpl") + page_update(built.ref("wpl"))
+    assert json.loads((built.published / "wpl.json").read_text(encoding="utf-8"))["changes"] == 1
+    # a second line and the same data: only the page goes, and it carries the line
+    kaggle.clear()
+    entries["wpl"]["changes"].append("4 Dec 2026: a second change.")
+    write_toml(built.toml, entries)
+    assert built.run(only="wpl") is None
+    assert shown(kaggle.calls()) == [VERSION] + page_update(built.ref("wpl"))
+    assert "* 4 Dec 2026: a second change.\n* 3 Dec 2026: a first change." in kaggle.sent()[-1]["description"]
+    assert json.loads((built.published / "wpl.json").read_text(encoding="utf-8"))["changes"] == 2
 
 
 def test_numbers_for_ids_in_a_hand_edited_counts_file_get_a_plain_message(built, kaggle, capsys):

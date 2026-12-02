@@ -314,8 +314,9 @@ def fields(m, path):
 
 
 def notes_of(m):
+    """The Good-to-know notes, up to the next heading (What changed, or Source and licence)."""
     d = m["description"]
-    return [line[2:] for line in d[d.index("### Good to know"):d.index("### Source")].splitlines()
+    return [line[2:] for line in d[d.index("### Good to know"):].split("\n### ")[0].splitlines()
             if line.startswith("* ")]
 
 
@@ -639,3 +640,153 @@ def test_the_page_carries_the_sources_line_and_a_weekly_update(pages, built, mon
     monkeypatch.setattr(kaggle_page, "FREQUENCY", "daily")
     kaggle_page.main(str(out), datasets_path=str(toml))
     assert all(counts(out, k)["page_sha256"] != after_sources[k] for k in KEYS)
+
+
+# --- L5.1: a dataset's own notes and tags, from its entry in datasets.toml ---
+
+# SHA-256 of the page file and of the counts file of each fixture-built dataset, as kaggle_page.py wrote them before
+# L5.1 (3 Dec 2026). An entry without `notes` or `tags` must still give these bytes, so the published pages' fingerprints
+# in manifests/ stay valid. A deliberate change to the page text changes them: compute them again then.
+BEFORE_L5 = {
+    "wpl": ("36825cd6da97cd4c412bbd312772b6307f0d84226ffbde54f17314d45db458e5",
+            "16e146ff77b936212017952a884fd1e65ac8cfc0b57814949a3a6e93b6498a6e"),
+    "bbl": ("0095762a9b2be06ad7bd02da9f2fa4d0d9dfdcde50c389fa200bfe32d7b56c3e",
+            "79a5a3f62213c3aeac26d82e7a01a76c04b65ec8a7967d310f7a4fd934ed1b73"),
+    "wbbl": ("8afe4e615c23a504f0a407f34949a9c16eaf92d237faa7ca23e2a1b708ccf0e0",
+             "1189eccb217078ce4afda142fc4725ab842ea673f5aea4dc56134027168b9034"),
+    "all": ("d2f9f05c6989f0fb6e571838727f5f33ac8c3681293e6472dc66ea89bde45da9",
+            "9c342b68e23fd785bf2c256a8c38041cf69df38063b2cbe0d35e851d3ff50bd4"),
+}
+
+
+def test_pages_of_entries_without_notes_or_tags_are_unchanged_byte_for_byte(built):
+    """Every published dataset would get a page update nobody asked for, the week the IPL joins. Written from the
+    repo's whole datasets.toml, the IPL entry and its extras included (the IPL and the PSL are not built from the
+    fixtures, so they are skipped) (L5 card, L5.4, ruling 5)."""
+    out, _ = built
+    kaggle_page.main(str(out), datasets_path=os.path.join(ROOT, "datasets.toml"))
+    for key in KEYS:
+        assert not {"notes", "tags", "changes"} & set(real_datasets()[key]), key
+        page_file = hashlib.sha256((out / key / "dataset-metadata.json").read_bytes()).hexdigest()
+        counts_file = hashlib.sha256((out / "manifests" / f"{key}.json").read_bytes()).hexdigest()
+        assert (page_file, counts_file) == BEFORE_L5[key], key
+        assert "changes" not in counts(out, key) and "### What changed" not in meta(out, key)["description"]
+    assert sorted(os.listdir(out / "manifests")) == sorted(f"{k}.json" for k in KEYS)
+
+
+def test_an_entrys_notes_and_tags_are_added_to_its_page_in_order(pages):
+    """A dataset's own notes would be missing or out of order, or a tag would be shown twice."""
+    cfg = real_datasets()
+    entry = {**cfg["wpl"], "notes": ["Second note.", "First note."],
+             "tags": ["india", "cricket", "india", "beginner"]}
+    m, c = kaggle_page.page("wpl", entry, cfg, OWNER, str(pages / "wpl"))
+    assert notes_of(m) == notes_of(meta(pages, "wpl")) + ["Second note.", "First note."]
+    d = m["description"]
+    assert d.index("* First note.") < d.index("### Source and licence")
+    assert m["keywords"] == kaggle_page.TAGS + ["india", "beginner"]
+    plain = counts(pages, "wpl")
+    assert c["page_sha256"] != plain["page_sha256"]  # so the extras reach Kaggle
+    assert {k: v for k, v in c.items() if k != "page_sha256"} == {k: v for k, v in plain.items() if k != "page_sha256"}
+    assert meta(pages, "wpl")["keywords"] == kaggle_page.TAGS  # the shared list itself is untouched
+
+
+@pytest.mark.parametrize("field, value", [("notes", "One note."), ("notes", ["A note.", ""]), ("tags", "india"),
+                                          ("tags", ["india", 3]), ("tags", [["india"]])])
+def test_notes_or_tags_that_are_not_a_list_of_text_stop_the_run(built, field, value):
+    """A typo in datasets.toml would put a broken note or tag on a public page, or end in a traceback."""
+    out, toml = built
+    entries = {k: v for k, v in real_datasets().items() if k in KEYS}
+    entries["bbl"] = {**entries["bbl"], field: value}
+    write_toml(toml, entries)
+    with pytest.raises(SystemExit) as e:
+        kaggle_page.main(str(out), datasets_path=str(toml))
+    assert f"[bbl] `{field}` must be a list of text" in str(e.value)
+    # checked before any page is written, the pages of the entries before it included
+    assert not glob.glob(str(out / "*" / "dataset-metadata.json")) and not (out / "manifests").exists()
+
+
+def test_the_ipl_entry_has_its_own_notes_and_tags():
+    """The IPL page would lose the team renames, the venue-name change, the starter notebook or its extra tags."""
+    ipl = real_datasets()["ipl"]
+    assert {k: ipl[k] for k in ("prefix", "kaggle", "title", "competitions")} == {
+        "prefix": "ipl", "kaggle": "ipl-complete-dataset-2008-2022", "title": "IPL Complete Dataset",
+        "competitions": ["Indian Premier League"]}
+    notes, tags, changes = kaggle_page.extras("ipl", ipl)
+    assert len(notes) == 3
+    for old, new in (("Delhi Daredevils", "Delhi Capitals"), ("Kings XI Punjab", "Punjab Kings"),
+                     ("Royal Challengers Bangalore", "Royal Challengers Bengaluru")):
+        assert f"{old} became {new}" in notes[0]
+    assert "`Eden Gardens, Kolkata`" in notes[1] and "before December 2026" in notes[1]
+    assert '"IPL 2008–2026: a first look"' in notes[2] and "Code tab" in notes[2]
+    # only tags the live IPL page already has on Kaggle, read 3 Dec 2026 (L5 card, L5.4, ruling 1)
+    assert tags == ["india", "data analytics"]
+
+
+# --- L5.4: a dataset says what changed, on its page and in the version note ---
+
+CHANGES = ["1 Jan 2026: the first change.", "2 Feb 2026: the second change."]
+
+
+def test_the_ipl_entry_says_what_changed_on_3_dec_2026_and_the_venue_note_does_not_repeat_it():
+    """The IPL's first update would not tell its users that columns were added and venue names changed."""
+    ipl = real_datasets()["ipl"]
+    assert ipl["changes"] == [
+        "3 Dec 2026: This dataset is now refreshed every week by an automated pipeline. Nine columns were added at the "
+        "end of the two files; no column was renamed or removed. Venue names are now Cricsheet's current ones, most "
+        "with the city (Eden Gardens is now Eden Gardens, Kolkata): match on the new name, or use an earlier version "
+        "from the version list."]
+    assert "a filter on an old name" not in ipl["notes"][1] and "What changed" in ipl["notes"][1]
+
+
+def test_an_entrys_changes_are_shown_newest_first_just_before_source_and_licence(pages):
+    """A reader would not find what changed, or would read the oldest change first."""
+    cfg = real_datasets()
+    m, c = kaggle_page.page("wpl", {**cfg["wpl"], "changes": CHANGES}, cfg, OWNER, str(pages / "wpl"))
+    plain = meta(pages, "wpl")["description"]
+    before, after = plain.split("\n### Source and licence")
+    assert m["description"] == before + "\n### What changed\n* 2 Feb 2026: the second change.\n" \
+        "* 1 Jan 2026: the first change.\n\n### Source and licence" + after
+    assert notes_of(m) == notes_of(meta(pages, "wpl"))  # Good to know itself is unchanged
+
+
+def test_the_counts_file_records_how_many_change_lines_the_page_has(pages):
+    """The publish step could not tell which change lines no version note has carried yet."""
+    cfg = real_datasets()
+    _, c = kaggle_page.page("wpl", {**cfg["wpl"], "changes": CHANGES}, cfg, OWNER, str(pages / "wpl"))
+    plain = counts(pages, "wpl")
+    assert c["changes"] == 2 and "changes" not in plain
+    assert c["page_sha256"] != plain["page_sha256"]  # so the page update carries the lines
+    assert list(c) == [k for k in plain if k != "match_ids"] + ["changes", "match_ids"]
+    assert {k: v for k, v in c.items() if k not in ("page_sha256", "changes")} == \
+        {k: v for k, v in plain.items() if k != "page_sha256"}
+
+
+@pytest.mark.parametrize("field", ["notes", "tags", "changes"])
+@pytest.mark.parametrize("line", ["First line\nsecond line", "First line\r\nsecond line", "Line break",
+                                  "# A heading", "### A heading", "  ## An indented heading"])
+def test_a_line_with_a_line_break_or_a_heading_stops_the_run(built, field, line):
+    """A line break would end the page's list early, and a `#` would add a heading to a public page (L5 card, L5.4,
+    ruling 6)."""
+    out, toml = built
+    entries = {k: v for k, v in real_datasets().items() if k in KEYS}
+    entries["bbl"] = {**entries["bbl"], field: ["1 Jan 2026: a fine line.", line]}
+    write_toml(toml, entries)
+    with pytest.raises(SystemExit) as e:
+        kaggle_page.main(str(out), datasets_path=str(toml))
+    assert f"[bbl] `{field}` has a line with a line break or starting with `#`" in str(e.value)
+    assert not glob.glob(str(out / "*" / "dataset-metadata.json")) and not (out / "manifests").exists()
+
+
+def test_a_line_with_a_hash_inside_it_is_fine(pages):
+    """A note that mentions `#` (not at its start) would be refused for nothing."""
+    cfg = real_datasets()
+    m, _ = kaggle_page.page("wpl", {**cfg["wpl"], "notes": ["Match #3 was abandoned."]}, cfg, OWNER, str(pages / "wpl"))
+    assert notes_of(m)[-1] == "Match #3 was abandoned."
+
+
+def test_tags_are_shown_once_whatever_their_capitals(pages):
+    """`India` and `india` would both be sent to Kaggle (L5 card, L5.4, ruling 6)."""
+    cfg = real_datasets()
+    entry = {**cfg["wpl"], "tags": ["India", "CRICKET", "india", "Data Analytics", "data analytics", "Sports"]}
+    m, _ = kaggle_page.page("wpl", entry, cfg, OWNER, str(pages / "wpl"))
+    assert m["keywords"] == kaggle_page.TAGS + ["India", "Data Analytics"]
