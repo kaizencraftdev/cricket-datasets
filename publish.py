@@ -19,12 +19,15 @@ succeeded, and the run stops at the first failure. It never makes a dataset publ
 A page update first reads from Kaggle whether the dataset is private and sends that same value back, so it never
 changes who can see the dataset; if it cannot read the value, it sends nothing.
 After a create or a new version, the page update waits until `kaggle datasets status` says `ready`.
+Before any send, the page file must be for that dataset: its `id` is <owner>/<slug>, and every Kaggle dataset link
+in its description names the same owner; otherwise nothing is sent and the run stops.
 """
 import contextlib
 import csv
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -182,10 +185,34 @@ def my_datasets(exe):
     return None, f"`kaggle datasets list --mine --csv` had not ended after {MOST_PAGES} pages"
 
 
-def send_data(exe, outcome, folder, note):
+def page_problem(ref, folder):
+    """None when the page file in the upload folder is for `ref` (<owner>/<slug>), else which names differ. A page
+    written with another owner name would be accepted by Kaggle, its links pointing at that owner (L4 card, L4.4)."""
+    path = os.path.join(folder, METADATA)
+    page = read_json(path)
+    if page.get("id") != ref:
+        return f"{path} has the id {page.get('id')!r}, not {ref!r}"
+    owner = ref.split("/")[0]
+    linked = set(re.findall(r"kaggle\.com/datasets/([^/\s]+)/", str(page.get("description", "")), re.IGNORECASE))
+    if linked - {owner}:
+        return f"{path} links to datasets of {', '.join(sorted(linked - {owner}))}, not of {owner}"
+    return None
+
+
+def page_is_for(ref, folder):
+    """True when the page file is for `ref`; else says why and returns False, and nothing is sent (L4 card, L4.4)."""
+    problem = page_problem(ref, folder)
+    if problem:
+        print(f"  {problem}, so nothing was sent")
+    return problem is None
+
+
+def send_data(exe, ref, outcome, folder, note):
     """Create the dataset or add a version; return True when Kaggle took it. `-t` keeps the Parquet files as Parquet
     (L3 card, Kaggle facts). No flag that makes a dataset public or deletes old versions is ever passed (L3 card,
-    L3.2)."""
+    L3.2). The page file goes too, so it must be for `ref` (L4 card, L4.4)."""
+    if not page_is_for(ref, folder):
+        return False
     if outcome == "new":
         code, out = run_kaggle(exe, ["datasets", "create", "-p", folder, "-t"])
         return code == 0 and printed(out, CREATED)
@@ -289,7 +316,10 @@ def update_page(exe, ref, folder, just_created=False):
     kaggle sends "not private" unless the page file says `isPrivate`, so the current value is read from Kaggle and
     sent back; if it cannot be read, nothing is sent (L3 card, L3.2 Rulings after the build). Both files are in a
     temp folder: the page in out/ and its fingerprint stay without `isPrivate`. `just_created`: the dataset was
-    created private in this run, so only `isPrivate: true` is accepted."""
+    created private in this run, so only `isPrivate: true` is accepted. The page file must be for `ref`, checked
+    before the download (L4 card, L4.4)."""
+    if not page_is_for(ref, folder):
+        return False
     with tempfile.TemporaryDirectory() as tmp:
         current, ours = os.path.join(tmp, "current"), os.path.join(tmp, "ours")
         code, _ = run_kaggle(exe, ["datasets", "metadata", ref, "-p", current], capture_errors=True)
@@ -400,7 +430,7 @@ def main(out_root, only=None, dry_run=False, datasets_path=kaggle_page.DATASETS,
         if outcome == "page changed":
             ok = update_page(exe, ref, folder)
         else:
-            ok = send_data(exe, outcome, folder, note)
+            ok = send_data(exe, ref, outcome, folder, note)
         if not ok:
             sys.exit(f"{name}: the kaggle command failed. Stopped here; manifests/{key}.json is unchanged, and the "
                      f"datasets after it were not sent.")

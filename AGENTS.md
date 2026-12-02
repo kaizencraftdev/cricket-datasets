@@ -5,7 +5,7 @@ Guidance for AI agents working in this repository. Read `docs/DESIGN.md` first.
 ## Kaizen card
 
 - **What this is:** anyone on Kaggle can download every cricket match, ball by ball, as plain tables that are rebuilt from Cricsheet and refreshed on a schedule.
-- **Stage:** L4 — the weekly schedule (design step 5). L1 to L3 are done: all five datasets are on Kaggle, private, since 30 Nov 2026.
+- **Stage:** L1 to L4 are done: all five datasets are on Kaggle since 30 Nov 2026 (public since 2 Dec 2026), and the weekly schedule is live since 1 Dec 2026 (first runs on GitHub: 2 Dec 2026). Next: watch the first run that has new matches; more leagues are added as entries in `datasets.toml`.
 - **Plan from:** `docs/DESIGN.md` (decisions table, quality checks, build order). The owner approved it on 29 Nov 2026.
 - **Not building:** `docs/DESIGN.md` → *Not in the first version* (29 Nov 2026). The owner's existing IPL dataset on Kaggle is never changed by this repo.
 - **Work lives in:** spec = `docs/DESIGN.md` · task cards `docs/features/<module>-TASK-CARDS.md` (ids `L<n>.<k>`) · handoffs `.agents/handoffs/` (git-ignored) · reviews `docs/reviews/<id>-REVIEW.md`
@@ -19,7 +19,7 @@ Guidance for AI agents working in this repository. Read `docs/DESIGN.md` first.
 - **Red zones (🔴):** anything that publishes or schedules: the Kaggle push code, `.github/workflows/`, `manifests/`, any use of the Kaggle key
 - **New checkout:** nothing to install for building; `python3 -m pip install pytest` for tests, `python3 -m pip install -r requirements.txt` for Parquet
 - **Git:** the same flow as the owner's other projects: feature → `dev` by pull request, and `dev` → `main` by pull request at the end (owner, 30 Nov 2026; *instead of feature → `main`, because `main` should only ever hold finished, published-quality work*) · commits through `kura` from the governor or a fresh session, on the owner's yes (one yes per branch) · base branch `dev` · one branch per module `feat/<module>-<name>`, started from GitHub's `dev` once the module before it is merged · trailer `Module: <task-id>` · attribution none · hooks none · push and pull request through `kura` on the owner's yes, every `gh` command run as `env -u GITHUB_TOKEN gh …` (the shell's token is refused by the org; the keychain login works, checked 29 Nov 2026), `gh pr create --base dev` · never: merge a pull request, push to `dev` or `main`, force-push; the owner merges in the GitHub web UI
-- **CI:** `.github/workflows/test.yml` runs `make test` on every pull request and on pushes to `dev` and `main` · `.github/workflows/publish.yml` is the weekly publish (Mondays 03:00 UTC, plus the manual button with a dry-run switch); it commits changed `manifests/*.json` straight to `main`
+- **CI:** `.github/workflows/test.yml` runs `make test` on every pull request and on pushes to `dev` and `main` · `.github/workflows/publish.yml` is the weekly publish (Mondays 03:17 UTC, plus the manual button with a dry-run switch); it commits changed `manifests/*.json` straight to `main`
 - **Builders:** normal `sonnet`/`high` · 🔴 `opus`/`high` · mechanical `sonnet`/`medium` · reviews `opus`/`medium` (🔴 `opus`/`high`) · governor and plans `fable` · permission mode `auto` · time limit 60 min · one builder at a time
 - **Usage:** none
 - **Packs on:** none

@@ -1263,3 +1263,107 @@ def test_the_status_call_passes_w_so_kaggles_warning_does_not_count(built, kaggl
     assert built.run(only="wpl") is None
     assert waited(built, "wpl") == [c for c in kaggle.calls() if names([c]) == ["status"]]
     assert len(kaggle.sent()) == 1
+
+
+# --- L4.4: a page with the wrong owner name is never sent ---
+
+LINK = f"kaggle.com/datasets/{OWNER}/"  # the WPL page's link to the all-cricket dataset (kaggle_page.page)
+WRONG_PAGES = {
+    "another owner in the id": (lambda p: {**p, "id": "other-owner/wpl-complete-dataset"},
+                                "has the id 'other-owner/wpl-complete-dataset', not 'dummy-owner/wpl-complete-dataset'"),
+    "another dataset in the id": (lambda p: {**p, "id": "dummy-owner/bbl-complete-dataset"},
+                                  "has the id 'dummy-owner/bbl-complete-dataset', not "
+                                  "'dummy-owner/wpl-complete-dataset'"),
+    # close is not the same, as for the owner's list (L3 card, L3.6; L4.4 review, finding 1)
+    "the owner in capitals in the id": (lambda p: {**p, "id": "Dummy-Owner/wpl-complete-dataset"},
+                                        "has the id 'Dummy-Owner/wpl-complete-dataset', not "
+                                        "'dummy-owner/wpl-complete-dataset'"),
+    "no id": (lambda p: {k: v for k, v in p.items() if k != "id"},
+              "has the id None, not 'dummy-owner/wpl-complete-dataset'"),
+    "another owner in the link": (lambda p: {**p, "description": p["description"].replace(
+        LINK, "kaggle.com/datasets/other-owner/")}, "links to datasets of other-owner, not of dummy-owner"),
+    # close is not the same, as for the owner's list (L3 card, L3.6)
+    "the owner in capitals in the link": (lambda p: {**p, "description": p["description"].replace(
+        LINK, "kaggle.com/datasets/Dummy-Owner/")}, "links to datasets of Dummy-Owner, not of dummy-owner"),
+    "Kaggle in capitals in the link": (lambda p: {**p, "description": p["description"].replace(
+        LINK, "Kaggle.com/datasets/other-owner/")}, "links to datasets of other-owner, not of dummy-owner"),
+    "a second link, to another owner": (lambda p: {**p, "description": p["description"] +
+                                                   "[x](https://www.kaggle.com/datasets/someone/x)\n"},
+                                        "links to datasets of someone, not of dummy-owner"),
+}
+
+
+def wrong_page(built, key, case):
+    """The page file in the upload folder changed as in WRONG_PAGES; returns its path."""
+    path = built.out / key / "dataset-metadata.json"
+    page = json.loads(path.read_text(encoding="utf-8"))
+    assert LINK in page["description"]  # the link is there to be changed
+    kaggle_page.write_json(str(path), WRONG_PAGES[case][0](page))
+    return path
+
+
+@pytest.mark.parametrize("case", list(WRONG_PAGES))
+def test_a_page_for_another_owner_or_dataset_is_never_sent(built, kaggle, capsys, case):
+    """A page file written with a placeholder owner, sent by hand, would be accepted by Kaggle, with its link to the
+    all-cricket dataset pointing at that owner (L4 card, L4.4)."""
+    assert built.run(dry_run=True, only="wpl") is None  # writes the page with the owner's name
+    path = wrong_page(built, "wpl", case)
+    exe, ref, folder = shutil.which("kaggle"), built.ref("wpl"), built.folder("wpl")
+    capsys.readouterr()
+    assert publish.update_page(exe, ref, folder) is False
+    assert publish.update_page(exe, ref, folder, just_created=True) is False
+    assert publish.send_data(exe, ref, "new", folder, None) is False
+    assert publish.send_data(exe, ref, "changed", folder, "1 new match, up to 2025-02-24") is False
+    assert kaggle.calls() == [] and kaggle.sent() == []  # not even the page download
+    assert lines_of(capsys) == [f"  {path} {WRONG_PAGES[case][1]}, so nothing was sent"] * 4
+
+
+def test_a_page_for_this_dataset_still_goes_through_each_send(built, kaggle, capsys):
+    """The check would stop a correct page, so nothing would ever be published again (L4 card, L4.4)."""
+    assert built.run(dry_run=True, only="wpl") is None
+    exe, ref, folder = shutil.which("kaggle"), built.ref("wpl"), built.folder("wpl")
+    capsys.readouterr()
+    assert publish.send_data(exe, ref, "new", folder, None) is True
+    assert publish.send_data(exe, ref, "changed", folder, "1 new match, up to 2025-02-24") is True
+    assert publish.update_page(exe, ref, folder) is True
+    assert shown(kaggle.calls()) == [["datasets", "create", "-p", folder, "-t"],
+                                     ["datasets", "version", "-p", folder, "-m", "1 new match, up to 2025-02-24",
+                                      "-t"]] + page_update(ref)
+    assert kaggle.sent() == [sent_page(built, "wpl", True)]
+    assert "nothing was sent" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("outcome", ["new", "changed", "page changed"])
+@pytest.mark.parametrize("case", ["another owner in the id", "another owner in the link"])
+def test_a_run_whose_page_names_another_owner_fails_before_the_send(built, kaggle, monkeypatch, capsys, outcome,
+                                                                    case):
+    """A run whose page file named another owner would create, version or update the dataset with it, or carry on
+    as if it had been sent (L4 card, L4.4)."""
+    if outcome == "changed":
+        built.rebuild_wpl(["1358937"])
+    if outcome != "new":
+        assert built.run(only="wpl") is None
+        kaggle.clear()
+    if outcome == "changed":
+        built.rebuild_wpl(["1358937", "1469306"])
+    if outcome == "page changed":
+        monkeypatch.setitem(kaggle_page.INFO_MEANING, "venue", "Ground, as Cricsheet names it")
+    before = None if outcome == "new" else (built.published / "wpl.json").read_bytes()
+    real, paths = kaggle_page.main, []
+
+    def pages_then_wrong(*args, **kwargs):  # whatever produced the page, the send checks it
+        real(*args, **kwargs)
+        paths.append(wrong_page(built, "wpl", case))
+    monkeypatch.setattr(kaggle_page, "main", pages_then_wrong)
+    capsys.readouterr()
+    assert built.run(only="wpl") == "WPL Complete Dataset (wpl): the kaggle command failed. Stopped here; " \
+                                    "manifests/wpl.json is unchanged, and the datasets after it were not sent."
+    lines = lines_of(capsys)
+    assert f"(wpl): {outcome} — " in outcome_line(lines, "wpl")
+    assert f"  {paths[0]} {WRONG_PAGES[case][1]}, so nothing was sent" in lines
+    assert names(kaggle.calls()) == (["--version", "list"] if outcome == "new" else ["--version"])
+    assert kaggle.sent() == []
+    if before is None:
+        assert built.published_files() == []
+    else:
+        assert (built.published / "wpl.json").read_bytes() == before
