@@ -2,7 +2,7 @@
 
 Builds open cricket datasets from [Cricsheet](https://cricsheet.org) ball-by-ball data, ready to publish to Kaggle.
 Each league gets two CSV files that join on `match_id`: `<league>_match_info_data.csv` (one row per match)
-and `<league>_match_ball_by_ball_data.csv` (one row per delivery). Leagues so far: WPL, BBL, WBBL, PSL.
+and `<league>_match_ball_by_ball_data.csv` (one row per delivery). Leagues so far: WPL, BBL, WBBL, PSL, IPL.
 
 The all-cricket dataset holds every match Cricsheet has, all formats, men and women, in three tables (see below).
 
@@ -19,6 +19,7 @@ make check LEAGUE=all      # or only out/all/
 KAGGLE_USERNAME=<name> make pages   # write each built dataset's Kaggle page and counts file (see below)
 KAGGLE_USERNAME=<name> make publish-dry   # say what would be sent to Kaggle and why; sends nothing (see below)
 KAGGLE_USERNAME=<name> make publish       # send what changed to Kaggle, private (or DATASET=wpl for one)
+make adopt DATASET=ipl FROM=<folder>      # first counts file of a dataset already on Kaggle (see below)
 make test                  # the tests (no network; needs pytest)
 ```
 
@@ -45,6 +46,16 @@ tests of the Parquet files are skipped when DuckDB is not installed.
 To add a league, add one entry to `datasets.toml`: a short key, the file prefix, the Kaggle link name (no years in
 it), the page title, and the competition names Cricsheet uses for it. The last entry, `[all]`, is the all-cricket
 dataset's Kaggle link name and page title; it has no competition names, so `make build` and `make check` skip it.
+Three optional fields add a dataset's own text to its generated page: `notes`, extra lines added in order at the end
+of its *Good to know* list; `tags`, extra tags added after the shared ones (a tag already there, in any capitals, is not
+repeated); and `changes`, what changed for the dataset's users, oldest first, each line starting with its date
+(`3 Dec 2026: ...`). Lines are only ever added to `changes` at the end. The page shows them newest first under
+*What changed*, just before *Source and licence*; the counts file records how many there are, and the next new
+version's note on Kaggle starts with the lines added since the last version (see Publishing). Each field is a list of
+one-line text that does not start with `#`; anything else stops `make pages`, naming the entry and the field. An entry
+without them gets the same page as before, byte for byte. The IPL entry uses all three (team renames, the venue-name
+change, its starter notebook; its extra tags; the 3 Dec 2026 change).
+A second IPL notebook, `notebooks/ipl-beyond-the-basics.ipynb` ("IPL: fielders, phases and play-offs"), uses the added columns; to run it on a laptop, set `IPL_DATA` to the folder that holds the two IPL files.
 
 ## The Kaggle pages
 
@@ -52,7 +63,8 @@ dataset's Kaggle link name and page title; it has no competition names, so `make
 `out/<key>/dataset-metadata.json`. The page has the title (the page title and the first and last year), a subtitle
 with the match and delivery counts, the description (what is in it, matches per season, or per year for the
 all-cricket set, a table of every column and its meaning, good to know, source and licence), a description of every
-file and every column in file order (the Parquet files too), the licence `ODC-BY-1.0`, the tags, the Sources line
+file and every column in file order (the Parquet files too), the licence `ODC-BY-1.0`, the tags (with the entry's
+own, see above), the Sources line
 (Cricsheet, its address and the licence) and the update frequency, `weekly`. It also writes the dataset's counts to
 `out/manifests/<key>.json`: matches, deliveries, first and last date, a SHA-256 fingerprint of the match ids, and the
 rows and SHA-256 of every CSV. Only the CSVs are fingerprinted, because Parquet files with the same values come out
@@ -61,8 +73,8 @@ sits outside the dataset's folder because Kaggle uploads every file in that fold
 read from the built files, and the same files always give the same output, byte for byte. Column meanings that list
 values (`stage`, `method`, `match_type`, ...) list only the values in that dataset, and a Good-to-know note appears
 only where that dataset's files show it, with its count. A league's penalty-run note is counted from the all-cricket
-innings file when `out/all/` is built. It takes about 12 seconds for all five datasets, and nothing is uploaded and no
-network is used.
+innings file when `out/all/` is built. It takes about 13 seconds for all six datasets (most of it the all-cricket set),
+and nothing is uploaded and no network is used.
 
 The Kaggle owner name comes from the `KAGGLE_USERNAME` environment variable and goes only into the page's `id`
 (`<owner>/<link name>`) and the league pages' link to the all-cricket dataset; `make pages` stops if it is not set or
@@ -91,11 +103,17 @@ happen and why, with the matches and deliveries published before and now. It com
   restore `manifests/<key>.json` from git, because only that file proves the dataset has not shrunk);
 - **changed**: the data differs, so a new version is made, with a note such as "12 new matches, up to 2026-11-25"
   (or "corrections to existing matches" when the number of matches is the same); when the page text differs too, the
-  page update follows, because a new version does not carry the title;
+  page update follows, because a new version does not carry the title. When the entry's `changes` has lines that
+  the published counts file has not counted (a counts file without the field has counted none), the note starts with
+  those lines, oldest first, one per line, so Kaggle's version history says what changed. When the note would be
+  longer than 500 characters, the change lines are cut at a word with `…` and the note "12 new matches, ..." is
+  kept whole at the end (the page has the full text). When only the page changed, the page update carries the new
+  lines;
 - **page changed**: only the page text differs, so the page is updated and no new data version is made;
 - **unchanged**: skipped;
 - **refused**: a published match is missing from the build (up to ten are named; to accept a real removal, edit
-  that dataset's `manifests/<key>.json` by hand), a failed check, missing or stale Parquet files, or a file in the
+  that dataset's `manifests/<key>.json` by hand), a published counts file whose `changes` is not a whole number of
+  zero or more, a failed check, missing or stale Parquet files, or a file in the
   dataset's folder that is not one of its data files or `dataset-metadata.json` (a `.DS_Store`, a `.tmp` file). The
   file is not deleted; move it out. When any dataset is refused, nothing is published at all.
 
@@ -137,6 +155,24 @@ by hand; the next run then sends only what differs.
 
 `DATASET=wpl` acts on one dataset (naming one that is not built fails). Datasets start private: the owner looks at
 each one and makes it public on Kaggle's site. Nothing here makes a dataset public or deletes a dataset or a version.
+
+## A dataset that is already on Kaggle
+
+A dataset made on Kaggle before this repo (the IPL dataset) has no counts file here, so `make publish` refuses it as
+"on Kaggle". To bring it in, download its files as they are on Kaggle now into an empty folder, then run
+
+```
+make adopt DATASET=ipl FROM=<folder>
+```
+
+It writes `manifests/ipl.json` from those files: the same fields `make pages` writes (matches, deliveries, first and
+last date, the match ids, each file's rows and fingerprint), and no page fingerprint. The next `make publish` then
+sends a new version and the page update, and refuses a build that has lost any match that is on Kaggle. It refuses,
+writing nothing, when the key is not a league in `datasets.toml`, `manifests/<key>.json` is already there, the folder
+holds anything but that league's two files, a file's header does not start with the IPL layout's columns in order (a
+file with only those columns, as the IPL dataset has on Kaggle, is fine), a ball's match is not in the match file, a
+match id repeats, or the match file has no matches. It prints each file's rows and SHA-256, to compare with the
+download. It never runs `kaggle` and never uses the network. Commit the new counts file.
 
 ## The weekly run
 

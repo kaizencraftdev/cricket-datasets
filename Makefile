@@ -1,4 +1,4 @@
-.PHONY: fetch build build-all parquet pages check publish-dry publish test
+.PHONY: fetch build build-all parquet pages check publish-dry publish adopt test
 
 # Download Cricsheet's full set into raw/
 fetch:
@@ -32,6 +32,11 @@ publish-dry:
 # Check, write the pages, and send what changed to Kaggle, private (needs requirements-publish.txt and a Kaggle login)
 publish:
 	python3 publish.py out $(DATASET)
+
+# Write manifests/<key>.json for a dataset already on Kaggle but never sent from here, from a folder holding its files
+# as they are on Kaggle now: make adopt DATASET=ipl FROM=<folder> (no network, never runs kaggle)
+adopt:
+	python3 adopt.py $(DATASET) $(FROM)
 
 test:
 	python3 -m pytest -q

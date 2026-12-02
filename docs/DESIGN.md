@@ -22,7 +22,7 @@ It publishes two kinds of dataset:
 | Shape | Flagship plus per-league datasets |
 | Where it runs | GitHub Actions in this repo, proven on the laptop first |
 | How often | Weekly, plus a manual "run now" button for big match days |
-| Existing IPL dataset | Left exactly as it is. It is an older project and is not part of this pipeline for now |
+| Existing IPL dataset | Left exactly as it is. It is an older project and is not part of this pipeline for now (changed 3 Dec 2026, see *The IPL dataset joins*) |
 | First new league | WPL |
 | Code licence / data licence | MIT for the code; ODC-By for the data, credited to Cricsheet |
 
@@ -214,6 +214,36 @@ The owner made all five datasets public on 2 Dec 2026, after a read of every pag
   `make publish` regenerates pages with the real name, so the weekly job was not exposed. The publish command
   now refuses any page whose owner name does not match the dataset it is sent to.
 
+## The IPL dataset joins (3 Dec 2026)
+
+The owner asked for the existing IPL dataset on Kaggle to be refreshed by the weekly run like the others,
+*instead of leaving it as a hand-updated older project, because it is the most used of the datasets and the one
+most likely to go stale*.
+
+- **Same link, same files.** The dataset keeps its Kaggle link (which still says 2008-2022 and cannot change),
+  its two file names, its votes and its notebooks. It becomes one more entry in `datasets.toml`.
+- **What a reader of the dataset sees change with the first update** (measured on 3 Dec 2026 against the files
+  now on Kaggle: 1,243 matches and 295,732 deliveries on both sides, every shared column equal but one):
+  - nine columns are added at the end of the files, the same ones every league dataset has;
+  - `venue` now carries Cricsheet's newer names, with the city, in 845 of the 1,243 matches
+    (`Eden Gardens` is now `Eden Gardens, Kolkata`). A notebook that filters on an old venue name finds no rows.
+    *Accepted instead of freezing the old names, because the pipeline rebuilds from Cricsheet every run and a
+    hand-kept name table would drift.*
+  - the page text is generated like the other leagues', and keeps the IPL's own notes (team renames, the
+    starter notebook) and its extra tags.
+- **Joining without a first upload.** The publish command refuses a dataset that is on Kaggle with no counts
+  file here. For the IPL the first counts file is made from the files that are on Kaggle now, so the first
+  update is checked against them like any later one: no published match may disappear.
+- **The first update is sent after the owner has seen its preview**, not by the schedule on its own.
+- **A dataset says what changed.** An entry in `datasets.toml` may carry a dated change list. The page shows it
+  under *What changed*, and lines no version has announced yet go into the next version note, *instead of a
+  note that only says "corrections to existing matches", because a change that can break someone's code should
+  be said where they will see it*. The IPL's first line names the added columns and the venue names.
+- **Tags come from the live page.** The IPL's extra tags are the ones its page already had on Kaggle; a tag
+  Kaggle does not hold makes the command-line tool report a failed update.
+- **A second notebook**, `notebooks/ipl-beyond-the-basics.ipynb`, shows what the added columns are for. It goes
+  on Kaggle after the first update, since it needs the new columns.
+
 ## Known gaps, to settle when the flagship is designed (review of 29 Nov 2026)
 
 - **Penalty runs given between balls** (not on a delivery) are not in the ball file, so a
@@ -230,7 +260,6 @@ The owner made all five datasets public on 2 Dec 2026, after a read of every pag
 
 - Whether a four was run rather than hit to the boundary, and player replacements.
 
-- Any change to the existing IPL dataset.
 - Player and squad tables.
 - Starter notebooks for each league.
 - Daily updates.
