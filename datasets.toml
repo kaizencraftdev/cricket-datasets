@@ -4,6 +4,13 @@
 #   kaggle       - Kaggle link name, no years in it (it cannot change later)
 #   title        - page title stem
 #   competitions - every name Cricsheet files this league under
+# Three optional fields add a dataset's own text to its generated Kaggle page, each a list of one-line text that does
+# not start with `#` (L5 card, L5.1 and L5.4):
+#   notes        - extra lines for the page's Good to know list, in order, after the generated ones
+#   tags         - extra tags, added after the shared ones (TAGS in kaggle_page.py), each tag once whatever its capitals
+#   changes      - what changed for the dataset's users, oldest first, each line starting with its date
+#                  ("3 Dec 2026: ..."). Only ever add a line at the end. The page shows them newest first under
+#                  What changed, and the next new version's note on Kaggle starts with the lines added since the last.
 # Names checked against the raw files on 29 Nov 2026: each league has the one spelling below.
 
 [wpl]
@@ -29,6 +36,24 @@ prefix = "psl"
 kaggle = "psl-complete-dataset"
 title = "PSL Complete Dataset"
 competitions = ["Pakistan Super League"]
+
+# The owner's IPL dataset, on Kaggle before this repo existed; it joined on 3 Dec 2026 (docs/DESIGN.md, The IPL
+# dataset joins). Its link has years in it and cannot change. Its first counts file is made by `make adopt` from the
+# files on Kaggle, instead of by a create.
+[ipl]
+prefix = "ipl"
+kaggle = "ipl-complete-dataset-2008-2022"
+title = "IPL Complete Dataset"
+competitions = ["Indian Premier League"]
+notes = [
+    "Teams were renamed over the years (Delhi Daredevils became Delhi Capitals, Kings XI Punjab became Punjab Kings, Royal Challengers Bangalore became Royal Challengers Bengaluru); the data keeps the name a team had at the time of the match.",
+    "`venue` holds Cricsheet's current ground names, most of which include the city (`Eden Gardens, Kolkata`); versions of this dataset before December 2026 had shorter ones (see What changed).",
+    "A starter notebook, \"IPL 2008–2026: a first look\", is on this dataset's Code tab.",
+]
+tags = ["india", "data analytics"]
+changes = [
+    "3 Dec 2026: This dataset is now refreshed every week by an automated pipeline. Nine columns were added at the end of the two files; no column was renamed or removed. Venue names are now Cricsheet's current ones, most with the city (Eden Gardens is now Eden Gardens, Kolkata): match on the new name, or use an earlier version from the version list.",
+]
 
 # The all-cricket dataset: every match, built by `make build-all` into out/all/. It has no `competitions`, so the
 # league build and the league check never see it; only kaggle_page.py reads it (L3 card, L3.1 Ruling).

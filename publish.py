@@ -76,6 +76,12 @@ HINT_403 = ["You don't have access to this resource.",
             "If this is a competition, you may need to accept its rules first at",
             "https://www.kaggle.com/competitions/<competition>/rules"]
 ASK_EVERY, WAIT_AT_MOST = 15, 30 * 60  # seconds
+# The longest version note sent. kaggle 2.2.5 sets no limit: `-m` is only required (kaggle/cli.py:1204), the note is
+# passed on as it is (kaggle_api_extended.py:5883) and kagglesdk checks only that it is text
+# (kagglesdk/datasets/types/dataset_api_service.py:564-571), while the same function checks the subtitle's length
+# (kaggle_api_extended.py:5871-5873). What Kaggle itself accepts is not in the source, so this is a cautious limit
+# that the first IPL note (379 characters) fits under (L5 card, L5.4)
+NOTE_MOST = 500
 sleep, clock = time.sleep, time.monotonic  # module names, so a test can wait without sleeping
 # with either set, kaggle prints every request with its sign-in header, so they are removed from its environment
 # (L3 card, L3.5, notes; kaggle_api_extended.py:1178, kagglesdk/kaggle_http_client.py:142-148)
@@ -113,8 +119,22 @@ def many(n, one, more):
     return f"{n:,} {one if n == 1 else more}"
 
 
-def decide(fresh, published):
-    """(outcome, what is done, why, the version note) from the fresh and the published counts files."""
+def version_note(lines, note):
+    """The change lines, one per line, then the command's own note on its own line. Over NOTE_MOST, the change lines
+    are cut at a word with `…` and the note is kept whole (L5 card, L5.4; L5.4 review, ruling 3)."""
+    if not lines:
+        return note
+    text, room = "\n".join(lines), NOTE_MOST - len(note) - 1  # 1 for the line break before the note
+    if len(text) > room:
+        head = text[:room]
+        end = max(head.rfind(" "), head.rfind("\n"))
+        text = (head[:end] if end > 0 else head[:room - 1]).rstrip() + "…"
+    return text + "\n" + note
+
+
+def decide(fresh, published, changes=()):
+    """(outcome, what is done, why, the version note) from the fresh and the published counts files; `changes` is the
+    entry's change list, whose lines the published counts file has not counted go first in a version note."""
     if published is None:
         # create ignores the Sources line and the update frequency, so the page update follows it (L3 card, L3.7)
         return "new", "create it on Kaggle, private, then the page update", "not published from here before", None
@@ -124,6 +144,11 @@ def decide(fresh, published):
         # a hand-edited file with numbers for ids would otherwise end in a traceback (L3 card, leftovers before L3.6)
         return "refused", "nothing is published", "the published counts file's `match_ids` holds something that is " \
             "not text: write every id in quotes, as `make pages` does", None
+    announced = published.get("changes", 0)
+    if type(announced) is not int or announced < 0:
+        # a hand edit would otherwise end in a traceback or announce the wrong lines (L5.4 review, ruling 1)
+        return "refused", "nothing is published", "the published counts file's `changes` is not a whole number of " \
+            "zero or more: write the number of change lines, as `make pages` does", None
     # never shrink: no published match may disappear, instead of comparing counts, because one match lost and one
     # gained keeps the count (docs/DESIGN.md, check 1; L3 card, L3.5, ruling 3)
     lost = sorted(set(published["match_ids"]) - set(fresh["match_ids"]))
@@ -137,7 +162,10 @@ def decide(fresh, published):
                 "corrections to existing matches")
         # a version does not carry the title, so a changed page follows it (L3 card, L3.2 Rulings after the build)
         then = ", then the page update" if fresh.get("page_sha256") != published.get("page_sha256") else ""
-        return "changed", "a new version" + then, note, note
+        # the change lines no version has announced yet, oldest first, where Kaggle's version history shows them; a
+        # published file without the field has announced none (L5 card, L5.4)
+        new = list(changes[announced:fresh.get("changes", 0)])
+        return "changed", "a new version" + then, note, version_note(new, note)
     if fresh.get("page_sha256") != published.get("page_sha256"):
         # the page alone is sent with `metadata --update`, no new data version (L3.1 review, finding 14)
         return "page changed", "update the page text, no new version, keeping who can see it", \
@@ -383,7 +411,7 @@ def main(out_root, only=None, dry_run=False, datasets_path=kaggle_page.DATASETS,
         fresh = read_json(os.path.join(out_root, "manifests", f"{key}.json"))
         published_path = os.path.join(published_root, f"{key}.json")
         published = read_json(published_path) if os.path.isfile(published_path) else None
-        outcome, action, why, note = decide(fresh, published)
+        outcome, action, why, note = decide(fresh, published, cfg[key].get("changes", []))
         stray = stray_files(os.path.join(out_root, key))
         if stray:
             outcome, action, why = "refused", "nothing is published", \

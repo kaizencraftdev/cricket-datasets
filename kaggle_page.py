@@ -26,9 +26,13 @@ from to_parquet import TABLES  # to_parquet imports DuckDB only inside main(), s
 
 DATASETS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "datasets.toml")
 ALL = "all"  # the all-cricket entry's key, and its folder, which `make build-all` writes
-# One short shared list, instead of a field per league, because an existing test pins the league entries' fields
-# (L3 card, L3.1 Ruling). Only tags Kaggle already has (L3 card, Kaggle facts: `keywords`).
+# The tags every dataset has; an entry may add its own (`tags`, below). Only tags Kaggle already has (L3 card, Kaggle
+# facts: `keywords`).
 TAGS = ["cricket", "sports", "tabular"]
+# A dataset's own page extras, optional fields of its entry: `notes` go after the generated Good-to-know notes and
+# `tags` after TAGS, instead of a second hand-kept page, whose counts would go stale with every update (L5 card);
+# `changes`, dated lines oldest first, are shown newest first under What changed (L5 card, L5.4)
+EXTRAS = ("notes", "tags", "changes")
 LICENCE = "ODC-BY-1.0"  # the name create accepts; a page update sends Kaggle's own spelling instead (publish.py)
 # The page's Sources line and update frequency, which a page update sends (create ignores them); both are on the page,
 # so in its fingerprint (L3 card, L3.7)
@@ -396,6 +400,46 @@ def column_table(heading, cols, meanings):
     return [heading] + table(["Column", "Meaning"], [[f"`{c}`", meanings[c]] for c in cols])
 
 
+def extras(key, entry):
+    """[notes, tags, changes] of an entry, each [] when it has none; stop when one is not a list of text (L5 card,
+    L5.1), or a line has a line break or starts with `#`, which would break the page's list or add a heading to it
+    (L5 card, L5.4, ruling 6)."""
+    found = []
+    for field in EXTRAS:
+        value = entry.get(field, [])
+        if not isinstance(value, list) or not all(isinstance(x, str) and x.strip() for x in value):
+            sys.exit(f"datasets.toml: [{key}] `{field}` must be a list of text, such as [\"...\", \"...\"]")
+        if any(x.splitlines() != [x] or x.lstrip().startswith("#") for x in value):
+            sys.exit(f"datasets.toml: [{key}] `{field}` has a line with a line break or starting with `#`")
+        found.append(value)
+    return found
+
+
+def counts_of(key, slug, info, deliveries, files, page_sha256=None, innings=None, changes=None):
+    """The counts file: `info` the match rows (only `match_id` and `date` are read), `files` [(name, rows, sha256)] in
+    the page's order. Without `page_sha256` it has none (a dataset adopted from Kaggle, adopt.py). `changes`, the
+    number of change lines on the page, only when the entry has some, so the next version note can carry the new ones
+    (L5 card, L5.4)."""
+    ids = sorted({r["match_id"] for r in info})
+    counts = {"dataset": key, "slug": slug, "matches": len(info), "deliveries": deliveries}
+    if innings is not None:
+        counts["innings"] = innings
+    counts.update({
+        "first_date": min(r["date"] for r in info), "last_date": max(r["date"] for r in info),
+        "match_ids_sha256": hashlib.sha256("\n".join(ids).encode()).hexdigest(),
+        "files_sha256": hashlib.sha256("".join(f"{n} {s}\n" for n, _, s in files).encode()).hexdigest(),
+        "files": [{"path": n, "rows": rows, "sha256": s} for n, rows, s in files],
+    })
+    if page_sha256 is not None:
+        counts["page_sha256"] = page_sha256
+    if changes:
+        counts["changes"] = changes
+    # every match id, sorted, one per line, so the publish step can refuse a build that lost any published match
+    # (L3 card, L3.5, ruling 3)
+    counts["match_ids"] = ids
+    return counts
+
+
 def page(key, entry, cfg, owner, folder):
     """Return (dataset-metadata.json, counts) for one built dataset."""
     if key == ALL:
@@ -476,8 +520,12 @@ def page(key, entry, cfg, owner, folder):
         for name, cols, kind in files:
             lines += column_table(f"### {name} — one row per {'match' if kind == 'info' else 'delivery'}", cols,
                                   meanings[kind]) + [""]
+    own_notes, own_tags, changes = extras(key, entry)
     notes = good_to_know(key, info, innings if key == ALL else league_innings, (n_balls, sub, tenth, high))
-    lines += ["### Good to know"] + [f"* {n}" for n in notes]
+    lines += ["### Good to know"] + [f"* {n}" for n in notes + own_notes]
+    if changes:
+        # where a reader sees what may break their code, newest first (L5 card, L5.4)
+        lines += ["", "### What changed"] + [f"* {c}" for c in reversed(changes)]
     lines += ["", "### Source and licence",
               "Built from [Cricsheet](https://cricsheet.org) ball-by-ball data, released under the "
               "[Open Data Commons Attribution License (ODC-By) v1.0](https://opendatacommons.org/licenses/by/1-0/). "
@@ -504,8 +552,13 @@ def page(key, entry, cfg, owner, folder):
     resources = [resource(n, c, k, n) for n, c, k in files]
     if key == ALL:
         resources += [resource(n, c, k, n[:-4] + ".parquet") for n, c, k in files]
+    # each tag once, whatever its capitals: the first spelling is kept (L5 card, L5.4, ruling 6)
+    tags = []
+    for t in TAGS + own_tags:
+        if t.lower() not in {x.lower() for x in tags}:
+            tags.append(t)
     meta = {"title": title, "subtitle": subtitle, "id": f"{owner}/{slug}", "licenses": [{"name": LICENCE}],
-            "keywords": TAGS, "userSpecifiedSources": SOURCES, "expectedUpdateFrequency": FREQUENCY,
+            "keywords": tags, "userSpecifiedSources": SOURCES, "expectedUpdateFrequency": FREQUENCY,
             "description": "\n".join(lines) + "\n", "resources": resources}
     # a fingerprint of everything on the page but its id, with the owner taken out of the league link, so a change
     # to the page text alone reaches Kaggle (L3.1 review, finding 14) and the counts file never depends on the owner
@@ -513,21 +566,8 @@ def page(key, entry, cfg, owner, folder):
     shown = {k: v for k, v in meta.items() if k != "id"}
     shown["description"] = shown["description"].replace(f"/datasets/{owner}/", "/datasets/<owner>/")
     page_sha256 = hashlib.sha256(json.dumps(shown, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
-    ids = sorted({r["match_id"] for r in info})
-    counts = {"dataset": key, "slug": slug, "matches": len(info), "deliveries": n_balls}
-    if key == ALL:
-        counts["innings"] = len(innings)
-    counts.update({
-        "first_date": first, "last_date": last,
-        "match_ids_sha256": hashlib.sha256("\n".join(ids).encode()).hexdigest(),
-        "files_sha256": hashlib.sha256("".join(f"{n} {shas[n]}\n" for n, _, _ in files).encode()).hexdigest(),
-        "files": [{"path": n, "rows": rows[n], "sha256": shas[n]} for n, _, _ in files],
-        "page_sha256": page_sha256,
-        # every match id, sorted, one per line, so the publish step can refuse a build that lost any published match
-        # (L3 card, L3.5, ruling 3)
-        "match_ids": ids,
-    })
-    return meta, counts
+    return meta, counts_of(key, slug, info, n_balls, [(n, rows[n], shas[n]) for n, _, _ in files], page_sha256,
+                           len(innings) if key == ALL else None, len(changes))
 
 
 def write_json(path, obj):
@@ -551,6 +591,7 @@ def main(out_root, datasets_path=DATASETS):
     for key, entry in cfg.items():
         if key != ALL and "competitions" not in entry:
             sys.exit(f"{datasets_path}: [{key}] has no `competitions`, and only [{ALL}] may go without")
+        extras(key, entry)  # before any page is written, so a wrong one writes nothing
     links = Counter(entry["kaggle"] for entry in cfg.values())
     if max(links.values()) > 1:
         # two pages for one Kaggle dataset would overwrite each other there (L3 card, L3.4, ruling 13)
