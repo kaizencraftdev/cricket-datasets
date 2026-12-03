@@ -7,6 +7,8 @@ For every entry in datasets.toml whose folder <out_root>/<key>/ has been built, 
                                           licence, tags, and the id <owner>/<Kaggle link>
   <out_root>/manifests/<key>.json         the counts: matches, deliveries, first and last date, fingerprints
 The counts file is written outside the dataset's folder, because Kaggle uploads every file in that folder as data.
+Every counts file is written first, then every page, because each page has a table of the whole family (the other
+datasets' years of play), made from their counts files; a dataset not built in this run has the name and link only.
 The Kaggle owner name is read from KAGGLE_USERNAME and is written only into the page's `id`, never into a repo file.
 The same built files always give the same two files, byte for byte.
 """
@@ -440,8 +442,8 @@ def counts_of(key, slug, info, deliveries, files, page_sha256=None, innings=None
     return counts
 
 
-def page(key, entry, cfg, owner, folder):
-    """Return (dataset-metadata.json, counts) for one built dataset."""
+def read_built(key, entry, folder):
+    """Read one built dataset's files: everything its counts and its page are made from. Nothing is written."""
     if key == ALL:
         info_name, info_cols = "all_match_info_data.csv", ALL_INFO_COLS
     else:
@@ -489,6 +491,60 @@ def page(key, entry, cfg, owner, folder):
         else:
             rows[name] = len(info) if kind == "info" else len(innings)
 
+    return {"info": info, "innings": innings, "files": files, "ball_kinds": ball_kinds, "info_name": info_name,
+            "info_cols": info_cols, "league_innings": league_innings, "rows": rows, "shas": shas,
+            "balls": (n_balls, sub, tenth, high)}
+
+
+def facts_counts(key, entry, facts, page_sha256=None):
+    """The counts file of a dataset read by `read_built`; with `page_sha256` once its page is made."""
+    files = [(n, facts["rows"][n], facts["shas"][n]) for n, _, _ in facts["files"]]
+    return counts_of(key, checked("slug", entry["kaggle"]), facts["info"], facts["balls"][0], files, page_sha256,
+                     len(facts["innings"]) if key == ALL else None, len(extras(key, entry)[2]))
+
+
+def family_counts(manifests, key):
+    """(first date, last date) from <manifests>/<key>.json, None when that counts file is not there."""
+    path = os.path.join(manifests, f"{key}.json")
+    if not os.path.isfile(path):
+        return None
+    try:
+        with open(path, encoding="utf-8") as fh:
+            found = json.load(fh)
+        return found["first_date"], found["last_date"]
+    except (ValueError, KeyError, TypeError):
+        sys.exit(f"{path}: has no first and last date (run `make pages` again)")
+
+
+def family_section(key, entry, cfg, owner, own, manifests):
+    """The page's table of every dataset of the family, the all-cricket one first and the rest in datasets.toml's
+    order. This dataset's own row is bold and not a link; every other row links to its dataset. What a row holds is
+    made from that dataset's counts file, the page's own from `own` (first date, last date): the years of play, never
+    a match count, which would change every page each week; a row without a counts file has the name and link only
+    (L6 card, L6.1, ruling 1)."""
+    rows = []
+    for k in [ALL] + [k for k in cfg if k != ALL]:
+        e = entry if k == key else cfg[k]
+        counts = own if k == key else family_counts(manifests, k)
+        name = f"**{e['title']}** (this dataset)" if k == key else \
+            f"[{e['title']}](https://www.kaggle.com/datasets/{owner}/{e['kaggle']})"
+        held = ""
+        if counts:
+            years = counts[0][:4] if counts[0][:4] == counts[1][:4] else f"{counts[0][:4]} to {counts[1][:4]}"
+            held = (f"Every match Cricsheet has, all formats, men and women, {years}" if k == ALL else
+                    f"{' / '.join(e['competitions'])}, {years}")
+        rows.append([name, held])
+    return ["### All datasets in this family"] + table(["Dataset", "What it holds"], rows)
+
+
+def page(key, entry, cfg, owner, folder, facts=None):
+    """Return (dataset-metadata.json, counts) for one built dataset; `facts` is what `read_built` returned for it
+    (read here when not given). The other datasets' rows come from the counts files beside this dataset's folder."""
+    facts = facts or read_built(key, entry, folder)
+    info, innings, files, ball_kinds = facts["info"], facts["innings"], facts["files"], facts["ball_kinds"]
+    info_name, info_cols, league_innings = facts["info_name"], facts["info_cols"], facts["league_innings"]
+    rows, shas = facts["rows"], facts["shas"]
+    n_balls, sub, tenth, high = facts["balls"]
     first, last = min(r["date"] for r in info), max(r["date"] for r in info)
     stem, slug = entry["title"], checked("slug", entry["kaggle"])
     title, subtitle = title_of(stem, first, last), subtitle_of(key, stem, first, last, len(info), n_balls)
@@ -523,6 +579,9 @@ def page(key, entry, cfg, owner, folder):
     own_notes, own_tags, changes = extras(key, entry)
     notes = good_to_know(key, info, innings if key == ALL else league_innings, (n_balls, sub, tenth, high))
     lines += ["### Good to know"] + [f"* {n}" for n in notes + own_notes]
+    # just before What changed, or before Source and licence when the page has no such section (L6 card, L6.1)
+    lines += [""] + family_section(key, entry, cfg, owner, (first, last),
+                                   os.path.join(os.path.dirname(folder), "manifests"))
     if changes:
         # where a reader sees what may break their code, newest first (L5 card, L5.4)
         lines += ["", "### What changed"] + [f"* {c}" for c in reversed(changes)]
@@ -566,8 +625,7 @@ def page(key, entry, cfg, owner, folder):
     shown = {k: v for k, v in meta.items() if k != "id"}
     shown["description"] = shown["description"].replace(f"/datasets/{owner}/", "/datasets/<owner>/")
     page_sha256 = hashlib.sha256(json.dumps(shown, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
-    return meta, counts_of(key, slug, info, n_balls, [(n, rows[n], shas[n]) for n, _, _ in files], page_sha256,
-                           len(innings) if key == ALL else None, len(changes))
+    return meta, facts_counts(key, entry, facts, page_sha256)
 
 
 def write_json(path, obj):
@@ -596,15 +654,21 @@ def main(out_root, datasets_path=DATASETS):
     if max(links.values()) > 1:
         # two pages for one Kaggle dataset would overwrite each other there (L3 card, L3.4, ruling 13)
         sys.exit(f"{datasets_path}: Kaggle link(s) used twice: {', '.join(k for k, n in links.items() if n > 1)}")
+    # every counts file first, then every page, because a page's family table is made from the other datasets' counts
+    # files, so a page never depends on the order the datasets are built in (L6 card, L6.1)
+    built = {}
     for key, entry in cfg.items():
         folder = os.path.join(out_root, key)
         if not os.path.isdir(folder):
             print(f"{key}: not built (run `make {'build-all' if key == ALL else 'build'}`)")
             continue
-        meta, counts = page(key, entry, cfg, owner, folder)
-        write_json(os.path.join(folder, "dataset-metadata.json"), meta)
+        built[key] = read_built(key, entry, folder)
+        write_json(os.path.join(out_root, "manifests", f"{key}.json"), facts_counts(key, entry, built[key]))
+    for key, facts in built.items():
+        meta, counts = page(key, cfg[key], cfg, owner, os.path.join(out_root, key), facts)
+        write_json(os.path.join(out_root, key, "dataset-metadata.json"), meta)
         write_json(os.path.join(out_root, "manifests", f"{key}.json"), counts)
-        print(f"{key}: slug={entry['kaggle']} matches={counts['matches']} deliveries={counts['deliveries']}")
+        print(f"{key}: slug={cfg[key]['kaggle']} matches={counts['matches']} deliveries={counts['deliveries']}")
         print(f"  title:    {meta['title']}")
         print(f"  subtitle: {meta['subtitle']}")
 
