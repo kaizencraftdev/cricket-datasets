@@ -4,6 +4,7 @@ import glob
 import hashlib
 import json
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -16,7 +17,7 @@ import build_league
 import kaggle_page
 from build_all_cricket import ALL_INFO_COLS, INNINGS_COLS
 from build_league import BALL_COLS, INFO_COLS
-from conftest import FIXTURES, ROOT, fixture_json, read_csv
+from conftest import FIXTURES, ROOT, fixture_json, read_csv, write_csv
 from to_parquet import TABLES
 
 OWNER = "test-owner"  # a stand-in; the real name only ever comes from the environment
@@ -659,16 +660,28 @@ BEFORE_L5 = {
 }
 
 
+def without_family(m, c):
+    """A page and its counts as kaggle_page.py wrote them before L6.1: the family section taken out of the description
+    and the page fingerprint made again from what is left, the way `page` makes it (L6 card, L6.1)."""
+    m = {**m, "description": re.sub(r"### All datasets in this family\n.*?\n\n(?=### )", "", m["description"], flags=re.S)}
+    shown = {k: v for k, v in m.items() if k != "id"}
+    shown["description"] = shown["description"].replace(f"/datasets/{OWNER}/", "/datasets/<owner>/")
+    return m, {**c, "page_sha256": hashlib.sha256(json.dumps(shown, sort_keys=True, ensure_ascii=False).encode()).hexdigest()}
+
+
 def test_pages_of_entries_without_notes_or_tags_are_unchanged_byte_for_byte(built):
     """Every published dataset would get a page update nobody asked for, the week the IPL joins. Written from the
     repo's whole datasets.toml, the IPL entry and its extras included (the IPL and the PSL are not built from the
-    fixtures, so they are skipped) (L5 card, L5.4, ruling 5)."""
+    fixtures, so they are skipped) (L5 card, L5.4, ruling 5). Since L6.1 every page also has the family section, so
+    the bytes are those of the page with that section taken out (`without_family`), and the counts file's page
+    fingerprint is made again from it."""
     out, _ = built
     kaggle_page.main(str(out), datasets_path=os.path.join(ROOT, "datasets.toml"))
     for key in KEYS:
         assert not {"notes", "tags", "changes"} & set(real_datasets()[key]), key
-        page_file = hashlib.sha256((out / key / "dataset-metadata.json").read_bytes()).hexdigest()
-        counts_file = hashlib.sha256((out / "manifests" / f"{key}.json").read_bytes()).hexdigest()
+        m, c = without_family(meta(out, key), counts(out, key))
+        page_file = hashlib.sha256((json.dumps(m, indent=2, ensure_ascii=False) + "\n").encode()).hexdigest()
+        counts_file = hashlib.sha256((json.dumps(c, indent=2, ensure_ascii=False) + "\n").encode()).hexdigest()
         assert (page_file, counts_file) == BEFORE_L5[key], key
         assert "changes" not in counts(out, key) and "### What changed" not in meta(out, key)["description"]
     assert sorted(os.listdir(out / "manifests")) == sorted(f"{k}.json" for k in KEYS)
@@ -740,7 +753,7 @@ def test_the_ipl_entry_says_what_changed_on_3_dec_2026_and_the_venue_note_does_n
 
 def test_an_entrys_changes_are_shown_newest_first_just_before_source_and_licence(pages):
     """A reader would not find what changed, or would read the oldest change first."""
-    cfg = real_datasets()
+    cfg = {k: v for k, v in real_datasets().items() if k in KEYS}  # the datasets the pages were built with
     m, c = kaggle_page.page("wpl", {**cfg["wpl"], "changes": CHANGES}, cfg, OWNER, str(pages / "wpl"))
     plain = meta(pages, "wpl")["description"]
     before, after = plain.split("\n### Source and licence")
@@ -790,3 +803,206 @@ def test_tags_are_shown_once_whatever_their_capitals(pages):
     entry = {**cfg["wpl"], "tags": ["India", "CRICKET", "india", "Data Analytics", "data analytics", "Sports"]}
     m, _ = kaggle_page.page("wpl", entry, cfg, OWNER, str(pages / "wpl"))
     assert m["keywords"] == kaggle_page.TAGS + ["India", "Data Analytics"]
+
+
+# --- L6.1: the family section, a table of every dataset on every page ---
+
+FAMILY = "### All datasets in this family"
+
+
+def family_of(description):
+    """The family section's lines, heading first, as the page has them."""
+    lines = description.split("\n")
+    start = lines.index(FAMILY)
+    end = next(i for i in range(start + 1, len(lines)) if lines[i] == "")
+    return lines[start:end]
+
+
+def headings(description):
+    return [line for line in description.split("\n") if line.startswith("### ")]
+
+
+def row(key, owner=OWNER, text=None):
+    """The family row of a dataset on a page that is not its own, from datasets.toml."""
+    entry = real_datasets()[key]
+    return f"| [{entry['title']}](https://www.kaggle.com/datasets/{owner}/{entry['kaggle']}) | {text or ''} |"
+
+
+def test_every_page_has_the_family_table_with_the_all_cricket_dataset_first(pages):
+    """A reader on one dataset's page would not find the others, or find them in an order that changes (L6 card, L6.1)."""
+    cfg = real_datasets()
+    order = ["all"] + [k for k in KEYS if k != "all"]
+    for key in KEYS:
+        section = family_of(meta(pages, key)["description"])
+        assert section[:3] == [FAMILY, "| Dataset | What it holds |", "|---|---|"], key
+        assert len(section) == 3 + len(KEYS), key
+        for line, k in zip(section[3:], order):
+            own = f"| **{cfg[k]['title']}** (this dataset) | "
+            link = f"| [{cfg[k]['title']}](https://www.kaggle.com/datasets/{OWNER}/{cfg[k]['kaggle']}) | "
+            assert line.startswith(own if k == key else link), (key, k, line)
+
+
+def test_a_pages_own_row_is_bold_and_not_a_link(pages):
+    """A page would link to itself, or its own row would look like the others."""
+    for key in KEYS:
+        section = family_of(meta(pages, key)["description"])
+        own = [line for line in section if "(this dataset)" in line]
+        assert len(own) == 1 and own[0].startswith(f"| **{real_datasets()[key]['title']}** (this dataset) | ")
+        assert "](" not in own[0]
+        assert sum("](" in line for line in section) == len(KEYS) - 1
+
+
+def test_what_a_row_holds_is_made_from_the_counts_files(pages):
+    """A row would hold years nobody read from the data, or a match count (L6 card, L6.1, review ruling 1)."""
+    cfg = real_datasets()
+    for key in KEYS:
+        section = family_of(meta(pages, key)["description"])
+        for k in KEYS:
+            info = read_csv(pages / k / ("all_match_info_data.csv" if k == "all" else f"{k}_match_info_data.csv"))
+            first, last = min(r["date"] for r in info)[:4], max(r["date"] for r in info)[:4]
+            years = first if first == last else f"{first} to {last}"
+            held = (f"Every match Cricsheet has, all formats, men and women, {years}" if k == "all" else
+                    f"{' / '.join(cfg[k]['competitions'])}, {years}")
+            line = next(x for x in section if f"[{cfg[k]['title']}]" in x or f"**{cfg[k]['title']}**" in x)
+            assert line.endswith(f" | {held} |"), (key, k, line)
+    assert "2006 to 2026 |" in family_of(meta(pages, "wpl")["description"])[3]
+    assert not re.search(r"\d+ match", "\n".join(family_of(meta(pages, "wpl")["description"])))
+
+
+def test_a_row_takes_its_numbers_from_the_counts_file_and_not_from_the_other_datasets_files(pages):
+    """The row would not follow the counts the publish step compares."""
+    cfg = real_datasets()
+    path = pages / "manifests" / "bbl.json"
+    c = json.loads(path.read_text(encoding="utf-8"))
+    path.write_text(json.dumps({**c, "matches": 1234, "first_date": "2001-02-03", "last_date": "2030-01-01"}))
+    m, _ = kaggle_page.page("wpl", cfg["wpl"], cfg, OWNER, str(pages / "wpl"))
+    assert row("bbl", text="Big Bash League, 2001 to 2030") in m["description"]
+
+
+def test_a_dataset_without_a_counts_file_has_its_name_and_link_only(pages):
+    """A dataset not built in this run would show counts from nowhere (L6 card, L6.1)."""
+    cfg = real_datasets()
+    os.remove(pages / "manifests" / "bbl.json")
+    m, _ = kaggle_page.page("wpl", cfg["wpl"], cfg, OWNER, str(pages / "wpl"))
+    assert row("bbl") in family_of(m["description"])
+    assert row("wbbl", text="Women's Big Bash League, 2026") in family_of(m["description"])
+
+
+def test_a_counts_file_without_dates_stops_the_run(pages):
+    """A page would show a row made from a file that is not a counts file."""
+    cfg = real_datasets()
+    (pages / "manifests" / "bbl.json").write_text("{}")
+    with pytest.raises(SystemExit) as e:
+        kaggle_page.page("wpl", cfg["wpl"], cfg, OWNER, str(pages / "wpl"))
+    assert "bbl.json" in str(e.value) and "make pages" in str(e.value)
+
+
+def test_the_family_section_is_before_what_changed_or_else_before_source_and_licence(pages):
+    """A reader would find the family table after the licence, or between a change list and its page (L6 card, L6.1)."""
+    cfg = {k: v for k, v in real_datasets().items() if k in KEYS}
+    plain = headings(meta(pages, "wpl")["description"])
+    assert plain[-3:] == ["### Good to know", FAMILY, "### Source and licence"]
+    m, _ = kaggle_page.page("wpl", {**cfg["wpl"], "changes": CHANGES}, cfg, OWNER, str(pages / "wpl"))
+    assert headings(m["description"])[-4:] == ["### Good to know", FAMILY, "### What changed", "### Source and licence"]
+
+
+def test_every_link_of_every_page_names_the_owner_the_page_is_sent_for(pages):
+    """Kaggle would accept a page whose family links point at another account (L4.4), so publish refuses it."""
+    import publish
+    for key in KEYS:
+        m = meta(pages, key)
+        assert publish.page_problem(m["id"], str(pages / key)) is None, key
+        assert m["description"].count(f"kaggle.com/datasets/{OWNER}/") >= len(KEYS) - 1
+        assert publish.page_problem(f"someone-else/{m['id'].split('/')[1]}", str(pages / key)) is not None
+
+
+def test_a_page_does_not_depend_on_the_order_the_datasets_were_built_in(pages, built):
+    """Whether a counts file from an earlier run was there (a stale one, a missing one) would change the other
+    pages' family rows, so every dataset would look changed every week (L6 card, L6.1: counts first, then pages)."""
+    out, toml = built
+    paths = sorted(glob.glob(str(out / "*" / "dataset-metadata.json")) + glob.glob(str(out / "manifests" / "*.json")))
+    first = {p: open(p, "rb").read() for p in paths}
+    for stale in ("bbl", "wpl", "all"):  # one that is built before the first dataset's page and ones after it
+        path = out / "manifests" / f"{stale}.json"
+        path.write_text(json.dumps({**counts(out, stale), "matches": 99, "first_date": "1999-01-01"}))
+        kaggle_page.main(str(out), datasets_path=str(toml))
+        assert {p: open(p, "rb").read() for p in paths} == first, stale
+    for p in glob.glob(str(out / "manifests" / "*.json")):
+        os.remove(p)
+    kaggle_page.main(str(out), datasets_path=str(toml))
+    assert {p: open(p, "rb").read() for p in paths} == first
+
+
+def drop_a_match_inside_the_years(out, key):
+    """Take one match out of a built league's match file, one that is neither its first nor its last year, so the
+    years of play stay the same; return how many matches it had."""
+    path = out / key / f"{key}_match_info_data.csv"
+    rows = read_csv(path)
+    years = sorted(r["date"][:4] for r in rows)
+    inside = [r for r in rows if years[0] < r["date"][:4] < years[-1]]
+    assert inside, "the fixtures have no match inside the years"
+    write_csv(path, list(rows[0]), [r for r in rows if r is not inside[0]])
+    return len(rows)
+
+
+def test_a_change_in_another_datasets_match_count_alone_changes_no_page_text_or_fingerprint(pages, built):
+    """Every page would get a page update (and the all-cricket data would wait on a failed one) for a match count
+    that grows every week (L6 card, review ruling 1)."""
+    out, toml = built
+    texts = {k: meta(out, k) for k in KEYS}
+    before = {k: counts(out, k) for k in KEYS}
+    n = drop_a_match_inside_the_years(out, "bbl")
+    kaggle_page.main(str(out), datasets_path=str(toml))
+    assert counts(out, "bbl")["matches"] == n - 1 and counts(out, "bbl")["first_date"] == before["bbl"]["first_date"]
+    for k in KEYS:
+        if k == "bbl":  # its own page has its own counts
+            continue
+        assert meta(out, k) == texts[k] and counts(out, k) == before[k], k
+
+
+def test_a_change_in_another_datasets_years_changes_the_other_pages_but_not_the_other_counts(pages, built):
+    """A page would keep a dataset's old years after its first or last season moved."""
+    out, toml = built
+    before = {k: counts(out, k) for k in KEYS}
+    pages_before = {k: meta(out, k)["description"] for k in KEYS}
+    path = out / "bbl" / "bbl_match_info_data.csv"
+    rows = read_csv(path)
+    last = max(rows, key=lambda r: r["date"])
+    last["date"] = "2031-01-02"
+    write_csv(path, list(rows[0]), rows)
+    kaggle_page.main(str(out), datasets_path=str(toml))
+    for k in KEYS:
+        after = counts(out, k)
+        if k == "bbl":
+            assert after["last_date"] == "2031-01-02"
+            continue
+        assert {a: v for a, v in after.items() if a != "page_sha256"} == \
+            {a: v for a, v in before[k].items() if a != "page_sha256"}, k
+        assert after["page_sha256"] != before[k]["page_sha256"], k
+        assert "Big Bash League, 2014 to 2031 |" in meta(out, k)["description"] != pages_before[k], k
+
+
+def test_the_readme_lists_the_datasets_and_links_each_one_to_its_kaggle_page():
+    """The README would name datasets that are not there, miss one, or send readers to another account's page."""
+    with open(os.path.join(ROOT, "README.md"), encoding="utf-8") as fh:
+        readme = fh.read()
+    start = readme.index("## The datasets")
+    section = readme[start:readme.index("\n## ", start + 1)]
+    links = re.findall(r"\]\(https://www\.kaggle\.com/datasets/([^/\s)]+)/([^/\s)]+)\)", section)
+    cfg = real_datasets()
+    assert [slug for _, slug in links] == [cfg["all"]["kaggle"]] + [e["kaggle"] for k, e in cfg.items() if k != "all"]
+    assert len({account for account, _ in links}) == 1
+    for entry in cfg.values():
+        assert f"[{entry['title']}](https://www.kaggle.com/datasets/{links[0][0]}/{entry['kaggle']})" in section
+        assert f"`{entry['kaggle']}`" in section
+    assert "links to the others" in section and not re.search(r"\d,\d{3}|\d+ matches", section)
+
+
+def test_the_run_prints_each_datasets_own_link_name_and_counts(built, capsys):
+    """The lines `make pages` prints (and the publish log shows) would name another dataset's link."""
+    out, toml = built
+    kaggle_page.main(str(out), datasets_path=str(toml))
+    printed = capsys.readouterr().out
+    cfg = real_datasets()
+    for key in KEYS:
+        assert f"{key}: slug={cfg[key]['kaggle']} matches={counts(out, key)['matches']} " in printed, key

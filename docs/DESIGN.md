@@ -206,7 +206,30 @@ Two manual runs from `main`, both green.
 - **What changed:** the check now passes only on a real list with at least one dataset in it, and the job
   signs in with an API token (the `KAGGLE_API_TOKEN` secret) *instead of a legacy key, because Kaggle
   recommends tokens and one token can be removed without expiring anything else*.
-- **Still not seen:** a run that sends a new version from GitHub.
+- **Seen the same day:** see the next section.
+
+## What the first update from GitHub showed (3 Dec 2026)
+
+After the switch to an API token, a manual run from `main` sent three datasets, and all three were checked on
+Kaggle afterwards.
+
+- **The IPL's first update went out as planned:** version 4 with the nine added columns, the generated page,
+  its *What changed* section and weekly frequency. The cover set by hand, the 19 votes, the downloads and the
+  notebooks were kept, and the usability score stayed 10.00.
+- **The version note shows in Kaggle's version history**, change line first, so a note with a line break is
+  accepted.
+- **WBBL** (8 new matches) and **all cricket** (53 new matches) got new versions. The all-cricket upload of
+  about 2 GB took 40 seconds from GitHub's machine; its new files showed on Kaggle about a minute after the
+  page did.
+- **The job committed the three counts files to `main` itself.**
+- **The new notebook** was pushed private from the laptop, ran on Kaggle against the live datasets without an
+  error, and the owner made it public. The owner posted the change note in the IPL dataset's discussion.
+
+## The datasets link to each other (3 Dec 2026)
+
+Kaggle has no dataset that holds other datasets. Every page gets the same generated list of all the datasets
+in `datasets.toml`, with links, *instead of a Kaggle organisation, because moving datasets into one may change
+their links and the IPL link is used by other people's notebooks*. See `docs/features/L6-TASK-CARDS.md`.
 
 ## What the public pages showed (2 Dec 2026)
 
