@@ -6,6 +6,20 @@ and `<league>_match_ball_by_ball_data.csv` (one row per delivery). Leagues so fa
 
 The all-cricket dataset holds every match Cricsheet has, all formats, men and women, in three tables (see below).
 
+## The datasets
+
+| Dataset | Kaggle link name | What it holds |
+|---|---|---|
+| [Cricket Complete Dataset](https://www.kaggle.com/datasets/biswajitbrahmma/cricket-complete-dataset) | `cricket-complete-dataset` | Every match Cricsheet has, all formats, men and women |
+| [WPL Complete Dataset](https://www.kaggle.com/datasets/biswajitbrahmma/wpl-complete-dataset) | `wpl-complete-dataset` | Women's Premier League |
+| [BBL Complete Dataset](https://www.kaggle.com/datasets/biswajitbrahmma/bbl-complete-dataset) | `bbl-complete-dataset` | Big Bash League |
+| [WBBL Complete Dataset](https://www.kaggle.com/datasets/biswajitbrahmma/wbbl-complete-dataset) | `wbbl-complete-dataset` | Women's Big Bash League |
+| [PSL Complete Dataset](https://www.kaggle.com/datasets/biswajitbrahmma/psl-complete-dataset) | `psl-complete-dataset` | Pakistan Super League |
+| [IPL Complete Dataset](https://www.kaggle.com/datasets/biswajitbrahmma/ipl-complete-dataset-2008-2022) | `ipl-complete-dataset-2008-2022` | Indian Premier League |
+
+Every dataset's Kaggle page has a table, *All datasets in this family*, that links to the others, with each one's
+competition and first and last year of play, read from its counts file.
+
 ## Commands
 
 ```
@@ -62,7 +76,7 @@ A second IPL notebook, `notebooks/ipl-beyond-the-basics.ipynb` ("IPL: fielders, 
 `make pages` writes, for every dataset in `datasets.toml` that has been built, its Kaggle page as
 `out/<key>/dataset-metadata.json`. The page has the title (the page title and the first and last year), a subtitle
 with the match and delivery counts, the description (what is in it, matches per season, or per year for the
-all-cricket set, a table of every column and its meaning, good to know, source and licence), a description of every
+all-cricket set, a table of every column and its meaning, good to know, the family table, source and licence), a description of every
 file and every column in file order (the Parquet files too), the licence `ODC-BY-1.0`, the tags (with the entry's
 own, see above), the Sources line
 (Cricsheet, its address and the licence) and the update frequency, `weekly`. It also writes the dataset's counts to
@@ -76,8 +90,15 @@ only where that dataset's files show it, with its count. A league's penalty-run 
 innings file when `out/all/` is built. It takes about 13 seconds for all six datasets (most of it the all-cricket set),
 and nothing is uploaded and no network is used.
 
+The family table (*All datasets in this family*, just before *What changed*, or before *Source and licence* when there is
+none) has one row per entry of `datasets.toml`, the all-cricket dataset first: the page's own dataset in bold, the others
+linked, each with its competition and first and last year of play (the all-cricket row: every match, all formats), read
+from the dataset's counts file; a dataset not built in this run has the name and link only. So `make pages` writes every
+counts file first and every page after, and a page's text depends on the other datasets' counts, never on the order they
+were built in.
+
 The Kaggle owner name comes from the `KAGGLE_USERNAME` environment variable and goes only into the page's `id`
-(`<owner>/<link name>`) and the league pages' link to the all-cricket dataset; `make pages` stops if it is not set or
+(`<owner>/<link name>`) and the links in the page's text (to the all-cricket dataset and the family table); `make pages` stops if it is not set or
 is not a Kaggle name (letters, digits and hyphens).
 The all-cricket dataset needs its Parquet files (`make parquet`) first. A page whose title, subtitle or link name is
 outside Kaggle's limits (6 to 50, 20 to 80 and 3 to 50 characters) stops the run, and so do two entries with the same

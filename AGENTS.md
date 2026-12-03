@@ -28,6 +28,6 @@ Guidance for AI agents working in this repository. Read `docs/DESIGN.md` first.
 
 ## Gotchas
 
-- This repo is public. Nothing private goes in it: no keys, no personal paths, no email addresses.
+- This repo is public. Nothing private goes in it: no keys, no personal paths, no email addresses. The owner's public Kaggle account name appears in `README.md` only, for its links to the datasets (owner, 3 Dec 2026); code, tests, counts files and pages take it from `KAGGLE_USERNAME`.
 - Cricsheet keeps correcting old matches (22 WPL venue names changed between Sep and Nov 2026), so counts and text in a test come from the fixture files, never from a live download.
 - Cricsheet files The Hundred under `T20` with 5 balls per over, and super overs appear as innings 3 and above.
