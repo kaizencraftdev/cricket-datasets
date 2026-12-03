@@ -6,19 +6,21 @@
   "first_date": "2008-04-18",
   "last_date": "2026-05-31",
   "match_ids_sha256": "87216bed1a9b9e5ad816e1bfb7118500b9ca700b847a45cc6e94507ee8a15728",
-  "files_sha256": "fbb6cab7bed242b580ae1a414e97a1f765e9cc38677652b0b95da271041cfdd4",
+  "files_sha256": "70010fee792519789a79b6688b131912da04ae843cd603046ffa6831d9476161",
   "files": [
     {
       "path": "ipl_match_info_data.csv",
       "rows": 1243,
-      "sha256": "ebfc271a51a4a2724047a4d8a5435912e07967e98422b55447eb866b1f5be9f7"
+      "sha256": "9b896d9ba70b54064642db1c4da9fd772f1af8139c163033c9787f790e7d9147"
     },
     {
       "path": "ipl_match_ball_by_ball_data.csv",
       "rows": 295732,
-      "sha256": "860c64e15906417b660150845bb94f76a302914d85c520b6416614702f45edd2"
+      "sha256": "db0a0a4b0eb14c84abd2cf9266e9dff2b298f9d8b0dc16806bff8ec760dcda20"
     }
   ],
+  "page_sha256": "f1d47e863d0a7927754e4adc9d5a266c88d812f526991ba03c693011db1f888f",
+  "changes": 1,
   "match_ids": [
     "1082591",
     "1082592",
