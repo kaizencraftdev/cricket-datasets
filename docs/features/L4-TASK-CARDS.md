@@ -124,3 +124,54 @@ Cricsheet has new matches). What is seen is written into `docs/DESIGN.md`.
   - **3, accepted as limits:** a wrong `KAGGLE_USERNAME` itself, links of other shapes and owner names outside
     `id` and the description links are not covered; the page generator writes none of them today. A page can
     no longer link to another owner's dataset; if one ever needs to, this check is the place to allow it.
+
+## L4.5 — the sign-in check fails on a wrong key
+
+- **Lane:** main · **Colour:** 🔴 · **Model · effort:** `opus` · `high`
+- **Owns:** `.github/workflows/publish.yml`, `tests/test_workflows.py`, `README.md`
+- **Read first:** `.github/workflows/publish.yml` (the steps *Check the Kaggle sign-in* and *Publish to Kaggle*),
+  `tests/test_workflows.py`, `docs/reviews/L4.1-REVIEW.md`
+- **Why (3 Dec 2026):** the first run with something to send failed at the first upload with Kaggle's
+  "Authentication required", after the sign-in check had passed. Nothing was sent and no counts file changed.
+  Tried the same day with a made-up key: `kaggle -W datasets list --mine --csv -p 1` exits 0 and prints
+  `No datasets found`, and the check accepts that line. So the check passes on a wrong key, and the two green
+  runs of 2 Dec 2026 proved nothing about the key.
+- **Build:**
+  - The check passes only when the list's first line (after an optional `Next Page Token = …` line) is the CSV
+    header **and at least one dataset row follows it**. `No datasets found` now fails, *instead of being
+    accepted as "a valid account with no datasets", because the account that owns these datasets always has
+    some, and a wrong key gives exactly that line*. The failure message says the key is wrong or expired and
+    names the two secrets. None of the list's content reaches the log or the summary, as today.
+  - The comment above the step is corrected: a wrong key does not make kaggle exit 1 on this call; say what it
+    does, with the date it was tried.
+  - The weekly job's summary and any text in the workflow or README that says "five datasets" no longer names
+    a count.
+  - The README's "The weekly run" section says what a failed sign-in check means and what the owner does
+    (make a new key on Kaggle, put it in the `KAGGLE_KEY` secret, run again).
+- **Tests:** the pinned text of the step is updated to the new script; a test runs the step's script with a
+  stand-in `kaggle` on the PATH that prints (a) the header and a row: passes; (b) `No datasets found`: fails;
+  (c) the header alone: fails; (d) the token line, the header and a row: passes; (e) exits 1: fails; and checks
+  no line of the stand-in's output appears in what the step prints. Each new condition fails a test when
+  removed.
+- **Done when:** `make test` green; `actionlint` with `shellcheck` clean on both workflow files (install
+  outside the repo; say if it could not be installed); nothing pushed or run on GitHub; no git writes; the
+  repo's `.venv` and the real `kaggle` not used.
+- **Verify:** `make test`
+- **Added the same day (governor, 3 Dec 2026): the job signs in with an API token.** The owner removed every
+  key and token on Kaggle to start fresh. The job now takes the secret `KAGGLE_API_TOKEN` (Kaggle's *Generate
+  New Token*) in the two steps that had `KAGGLE_KEY`, and `KAGGLE_KEY` is no longer named anywhere in the
+  workflow, *instead of a new legacy key, because Kaggle recommends tokens, a token can be removed on its own
+  without expiring anything else, and making a legacy key expires the one before it*. kaggle 2.2.5 reads the
+  token from the environment first (`kagglesdk/kaggle_env.py:97-104`, `kaggle_api_extended.py:1496`); with a
+  wrong token it falls through to no sign-in, and listing then prints the sign-in help and exits 1 (corrected
+  after the review; the check fails either way).
+  `KAGGLE_USERNAME` stays a secret: the publish command needs the owner name. The README names the new secret.
+- **Rulings on the review** (governor, 3 Dec 2026; `docs/reviews/L4.5-REVIEW.md`, approved with notes):
+  - **1, fixed:** the failure message says "missing, wrong or expired".
+  - **2, not now:** a header followed by a line holding only a carriage return would pass; Kaggle cannot print
+    that.
+  - **3, fixed:** the bullet above.
+  - **4, accepted:** `actionlint` and `shellcheck` were not run this time (not installed, and not downloaded);
+    the step's script is run by the tests in six cases and the changed lines were read by the reviewer.
+  - **5, later:** on a laptop run the publish command still reads `No datasets found` as an empty list; the
+    weekly job is covered by the sign-in check.

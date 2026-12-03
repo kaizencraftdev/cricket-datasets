@@ -195,6 +195,19 @@ Two manual runs from `main`, both green.
   counts files committed to `main` by the job, and whether the source text and update frequency survive a
   new version). The first week with new matches will show it; the first scheduled run is Monday 7 Dec 2026.
 
+## What the first run with something to send showed (3 Dec 2026)
+
+- **It failed at the first upload, and sent nothing.** Kaggle answered "Authentication required". No dataset
+  and no counts file changed.
+- **The sign-in check had passed on a key Kaggle does not accept.** With a wrong legacy key, listing the
+  owner's datasets exits 0 and says "No datasets found", and the check took that for a valid, empty account.
+  So the two green runs of 2 Dec 2026 said nothing about the key; the line above that says the secrets "work
+  as they are" was wrong.
+- **What changed:** the check now passes only on a real list with at least one dataset in it, and the job
+  signs in with an API token (the `KAGGLE_API_TOKEN` secret) *instead of a legacy key, because Kaggle
+  recommends tokens and one token can be removed without expiring anything else*.
+- **Still not seen:** a run that sends a new version from GitHub.
+
 ## What the public pages showed (2 Dec 2026)
 
 The owner made all five datasets public on 2 Dec 2026, after a read of every page.

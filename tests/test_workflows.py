@@ -1,10 +1,14 @@
 """The two GitHub workflows (L4.1, L4.3) and the publish job's hash lock, read as text with the standard library only
 (no YAML library): the parts that could leak the Kaggle key, publish on a dry run or from the wrong branch, turn a
-failed publish green, or commit more than the counts files. Nothing here runs a workflow. Each docstring says what
-the owner would see go wrong if it failed."""
+failed publish green, or commit more than the counts files. Nothing here runs a workflow; one test runs the sign-in
+check's script with a stand-in `kaggle` (L4.5). Each docstring says what the owner would see go wrong if it failed."""
 import os
 import re
+import shutil
+import subprocess
 import textwrap
+
+import pytest
 
 from conftest import ROOT
 
@@ -99,34 +103,38 @@ def sign_in_step(all_steps):
     return found[0]
 
 
-SIGN_IN_ERROR = 'echo "::error::Kaggle sign-in failed: check the KAGGLE_USERNAME and KAGGLE_KEY secrets"'
+SIGN_IN_ERROR = ('echo "::error::Kaggle sign-in failed: the token is missing, wrong or expired; check the '
+                 'KAGGLE_USERNAME and KAGGLE_API_TOKEN secrets"')
 FAIL = "fail() { " + SIGN_IN_ERROR + "; exit 1; }"
-KEY_GUARD = '[ -n "$KAGGLE_USERNAME" ] && [ -n "$KAGGLE_KEY" ] || fail'
+KEY_GUARD = '[ -n "$KAGGLE_USERNAME" ] && [ -n "$KAGGLE_API_TOKEN" ] || fail'
 
 
 def test_the_kaggle_key_is_only_in_the_sign_in_check_and_the_publish_step():
     """Otherwise the fetch, build or test steps (which run downloaded data through our code, and pip packages) would
-    hold the owner's Kaggle key, or a script could print it into the public log."""
+    hold the owner's Kaggle token, or a script could print it into the public log. Since 3 Dec 2026 the job signs in
+    with an API token, KAGGLE_API_TOKEN, and the old legacy key, KAGGLE_KEY, is named nowhere (card L4.5)."""
     text = read(PUBLISH)
     all_steps = steps(text)
     publish, dry = one_step(all_steps, "publish"), one_step(all_steps, "publish-dry")
     sign_in = sign_in_step(all_steps)
     keyed = (sign_in, publish)
-    assert set(re.findall(r"secrets\.(\w+)", text)) == {"KAGGLE_USERNAME", "KAGGLE_KEY"}
-    assert text.count("secrets.KAGGLE_KEY") == 2
+    assert set(re.findall(r"secrets\.(\w+)", text)) == {"KAGGLE_USERNAME", "KAGGLE_API_TOKEN"}
+    assert text.count("secrets.KAGGLE_API_TOKEN") == 2
+    assert text.count("secrets.KAGGLE_USERNAME") == 3
+    assert "KAGGLE_KEY" not in text
     for s in keyed:
-        assert "KAGGLE_KEY: ${{ secrets.KAGGLE_KEY }}" in s.get("env", "")
+        assert "KAGGLE_API_TOKEN: ${{ secrets.KAGGLE_API_TOKEN }}" in s.get("env", "")
         assert "KAGGLE_USERNAME: ${{ secrets.KAGGLE_USERNAME }}" in s.get("env", "")
     # every secret sits in a step's env, never at the workflow or job level and never in a script or an action input
     in_envs = sum(s.get("env", "").count("secrets.") for s in all_steps)
     assert text.count("secrets.") == in_envs
     for s in all_steps:
         if s not in keyed:
-            assert "KAGGLE_KEY" not in s.get("env", ""), s
+            assert "KAGGLE_API_TOKEN" not in s.get("env", ""), s
         if s not in keyed and s is not dry:
             assert "secrets." not in s.get("env", ""), s
-        # no script names the key, so none can echo it; the sign-in check only tests that it is not empty
-        named = [x.strip() for x in runs(s).splitlines() if "KAGGLE_KEY" in x]
+        # no script names the token, so none can echo it; the sign-in check only tests that it is not empty
+        named = [x.strip() for x in runs(s).splitlines() if "KAGGLE_API_TOKEN" in x]
         assert named == ([FAIL, KEY_GUARD] if s is sign_in else []), s
     # the dry run gets the owner name only: it is a name, not the key, and the dry run contacts nothing
     assert "KAGGLE_USERNAME: ${{ secrets.KAGGLE_USERNAME }}" in dry.get("env", "")
@@ -145,6 +153,47 @@ def test_the_sign_in_check_prints_nothing_of_the_list():
     assert "GITHUB_STEP_SUMMARY" not in script and "tee" not in script
     printing = [x.strip() for x in script.splitlines() if re.search(r"\b(echo|printf|cat)\b", x)]
     assert printing == [FAIL]
+
+
+# what kaggle 2.2.5 prints for `datasets list --csv`: an optional token line, then csv rows ending in \r\n
+# (kaggle_api_extended.py:5275-5286, 9153-9168)
+LIST_HEADER = "ref,title,size,lastUpdated,downloadCount,voteCount,usabilityRating"
+LIST_ROW = "someone/some-league,Some League,1000,2026-12-01 03:17:00.000000,10,1,1.0"
+LIST_TOKEN = "Next Page Token = stand-in-token"
+STAND_IN_ERR = "stand-in kaggle on stderr"
+
+
+@pytest.mark.parametrize("printed, code, passes", [
+    (f"{LIST_HEADER}\r\n{LIST_ROW}\r\n", 0, True),                  # (a) the header and a row
+    ("No datasets found\n", 0, False),                                # (b) what a wrong legacy key got (3 Dec 2026)
+    (f"{LIST_HEADER}\r\n", 0, False),                                 # (c) the header alone
+    (f"{LIST_TOKEN}\n{LIST_HEADER}\r\n{LIST_ROW}\r\n", 0, True),      # (d) the token line, the header and a row
+    (f"{LIST_HEADER}\r\n{LIST_ROW}\r\n", 1, False),                   # (e) kaggle exits 1, as on a wrong token
+    ("User cancelled operation\nsomething else\n", 0, False),         # exit 0 after a failure (cli.py:103-105)
+], ids=["header-and-row", "no-datasets-found", "header-alone", "token-header-row", "exit-1", "not-the-list"])
+def test_the_sign_in_check_passes_only_on_a_list_with_a_dataset(tmp_path, printed, code, passes):
+    """A wrong legacy key made `kaggle datasets list --mine` exit 0 with "No datasets found" (tried 3 Dec 2026), so a
+    check that accepts that line let a run with a wrong key go on to the first upload and fail there; the account that
+    owns these datasets always lists some. The step's script runs here as GitHub runs it, with a stand-in `kaggle` first
+    on a PATH that holds no other; on a failure it prints the one error line, and never a line of the list (L4.5)."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (tmp_path / "list.txt").write_bytes(printed.encode())
+    stand_in = bin_dir / "kaggle"
+    stand_in.write_text(f'#!/bin/sh\necho "$@" > "{tmp_path}/args.txt"\ncat "{tmp_path}/list.txt"\n'
+                        f'echo "{STAND_IN_ERR}" >&2\nexit {code}\n')
+    stand_in.chmod(0o755)
+    (tmp_path / "step.sh").write_text(script(sign_in_step(steps(read(PUBLISH)))) + "\n")
+    env = {"PATH": os.pathsep.join([str(bin_dir), "/usr/bin", "/bin"]),
+           "KAGGLE_USERNAME": "someone", "KAGGLE_API_TOKEN": "made-up-token"}
+    # `shell: bash` on GitHub runs `bash --noprofile --norc -eo pipefail {0}`
+    bash = [shutil.which("bash"), "--noprofile", "--norc", "-eo", "pipefail"]
+    done = subprocess.run(bash + [str(tmp_path / "step.sh")], env=env, capture_output=True, text=True, timeout=30)
+    assert (tmp_path / "args.txt").read_text() == "-W datasets list --mine --csv -p 1\n", "the stand-in ran"
+    error = SIGN_IN_ERROR[len('echo "'):-1] + "\n"
+    assert (done.returncode, done.stdout, done.stderr) == ((0, "", "") if passes else (1, error, ""))
+    for line in printed.splitlines() + [STAND_IN_ERR]:
+        assert line.strip() not in done.stdout + done.stderr
 
 
 def test_the_test_workflow_has_no_secrets():
@@ -318,17 +367,18 @@ make publish-dry 2>&1 | tee "$RUNNER_TEMP/publish-dry.txt" || status=$?
 exit "$status"
 """[1:-1]
 SIGN_IN = r"""
-fail() { echo "::error::Kaggle sign-in failed: check the KAGGLE_USERNAME and KAGGLE_KEY secrets"; exit 1; }
-[ -n "$KAGGLE_USERNAME" ] && [ -n "$KAGGLE_KEY" ] || fail
+fail() { echo "::error::Kaggle sign-in failed: the token is missing, wrong or expired; check the KAGGLE_USERNAME and KAGGLE_API_TOKEN secrets"; exit 1; }
+[ -n "$KAGGLE_USERNAME" ] && [ -n "$KAGGLE_API_TOKEN" ] || fail
 out=$(env -u VERBOSE -u VERBOSE_OUTPUT kaggle -W datasets list --mine --csv -p 1 2>/dev/null) || fail
-first=${out%%$'\n'*}
-if [[ $first == "Next Page Token = "* ]]; then
-  rest=${out#*$'\n'}
-  first=${rest%%$'\n'*}
+if [[ $out == "Next Page Token = "* ]]; then
+  out=${out#*$'\n'}
 fi
-first=${first%$'\r'}
-[ "$first" = "ref,title,size,lastUpdated,downloadCount,voteCount,usabilityRating" ] \
-  || [ "$first" = "No datasets found" ] || fail
+header=${out%%$'\n'*}
+row=${out#"$header"}
+row=${row#$'\n'}
+row=${row%%$'\n'*}
+[ "${header%$'\r'}" = "ref,title,size,lastUpdated,downloadCount,voteCount,usabilityRating" ] \
+  && [ -n "$row" ] || fail
 """[1:-1]
 PUBLISH_SCRIPT = r"""
 : "${KAGGLE_USERNAME:?the KAGGLE_USERNAME repo secret is not set}"
@@ -394,12 +444,12 @@ TEST_STEPS = [
     ("Run the tests", "make test"),
 ]
 USERNAME = "${{ secrets.KAGGLE_USERNAME }}"
-KEY = "${{ secrets.KAGGLE_KEY }}"
+TOKEN = "${{ secrets.KAGGLE_API_TOKEN }}"
 # each step's environment, exactly: nothing more reaches a script than this
 PUBLISH_ENVS = {
     "Dry run (what would be sent, and why)": {"KAGGLE_USERNAME": USERNAME},
-    "Check the Kaggle sign-in": {"KAGGLE_USERNAME": USERNAME, "KAGGLE_KEY": KEY},
-    "Publish to Kaggle": {"KAGGLE_USERNAME": USERNAME, "KAGGLE_KEY": KEY, "PYTHONUNBUFFERED": '"1"'},
+    "Check the Kaggle sign-in": {"KAGGLE_USERNAME": USERNAME, "KAGGLE_API_TOKEN": TOKEN},
+    "Publish to Kaggle": {"KAGGLE_USERNAME": USERNAME, "KAGGLE_API_TOKEN": TOKEN, "PYTHONUNBUFFERED": '"1"'},
     "Save the new counts files": {"GITHUB_TOKEN": "${{ github.token }}", "BRANCH": "${{ github.ref_name }}"},
 }
 PUBLISH_RAN = ("${{ always() && !inputs.dry_run && (steps.publish.outcome == 'success' || "
