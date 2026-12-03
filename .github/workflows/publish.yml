@@ -99,37 +99,45 @@ jobs:
       - name: Check the Kaggle sign-in
         # A real run only: proves the secrets sign in even in a week with nothing to send, when `make publish` never
         # runs kaggle (governor's ruling on L4.1, 1 Dec 2026). The owner's list may name private datasets, so none of
-        # its output reaches the log or the summary. A bad key makes kaggle print its sign-in help on stdout and
-        # exit 1 (kaggle/cli.py:88-90 and 123-124); kaggle can also exit 0 after a failure (cli.py:103-105), so the
-        # first line must be the list's own: an optional "Next Page Token = ..." line, then the CSV header or "No
-        # datasets found" (kaggle_api_extended.py:5275-5286, 9153-9168; csv ends the header with \r).
+        # its output reaches the log or the summary. A wrong sign-in does not always make kaggle exit 1 on this call:
+        # tried with a made-up legacy key on 3 Dec 2026, it exits 0 and prints "No datasets found", the line an
+        # account with no datasets gets. The account that owns these datasets always has some, so the check passes
+        # only on the list itself: an optional "Next Page Token = ..." line, then the CSV header and at least one
+        # dataset row under it (kaggle_api_extended.py:5275-5286, 9153-9168; csv ends each line with \r; card L4.5).
+        # An exit 1 fails the check too, and so does an exit 0 after a failure (cli.py:103-105), which prints no list.
+        # Kaggle 2.2.5 signs in with the KAGGLE_API_TOKEN token before anything else (kaggle_api_extended.py:1496,
+        # kagglesdk/kaggle_env.py:97-104) and sends it as the sign-in header (kagglesdk/kaggle_http_client.py:268-275);
+        # KAGGLE_USERNAME beside it is replaced by the token's own name (kaggle_api_extended.py:1572-1573). A wrong
+        # token falls through to no sign-in, and listing needs one, so kaggle prints its sign-in help and exits 1
+        # (kaggle_api_extended.py:1246, 1505-1509).
         if: ${{ !inputs.dry_run }}
         env:
           KAGGLE_USERNAME: ${{ secrets.KAGGLE_USERNAME }}
-          KAGGLE_KEY: ${{ secrets.KAGGLE_KEY }}
+          KAGGLE_API_TOKEN: ${{ secrets.KAGGLE_API_TOKEN }}
         run: |
-          fail() { echo "::error::Kaggle sign-in failed: check the KAGGLE_USERNAME and KAGGLE_KEY secrets"; exit 1; }
-          [ -n "$KAGGLE_USERNAME" ] && [ -n "$KAGGLE_KEY" ] || fail
+          fail() { echo "::error::Kaggle sign-in failed: the token is missing, wrong or expired; check the KAGGLE_USERNAME and KAGGLE_API_TOKEN secrets"; exit 1; }
+          [ -n "$KAGGLE_USERNAME" ] && [ -n "$KAGGLE_API_TOKEN" ] || fail
           out=$(env -u VERBOSE -u VERBOSE_OUTPUT kaggle -W datasets list --mine --csv -p 1 2>/dev/null) || fail
-          first=${out%%$'\n'*}
-          if [[ $first == "Next Page Token = "* ]]; then
-            rest=${out#*$'\n'}
-            first=${rest%%$'\n'*}
+          if [[ $out == "Next Page Token = "* ]]; then
+            out=${out#*$'\n'}
           fi
-          first=${first%$'\r'}
-          [ "$first" = "ref,title,size,lastUpdated,downloadCount,voteCount,usabilityRating" ] \
-            || [ "$first" = "No datasets found" ] || fail
+          header=${out%%$'\n'*}
+          row=${out#"$header"}
+          row=${row#$'\n'}
+          row=${row%%$'\n'*}
+          [ "${header%$'\r'}" = "ref,title,size,lastUpdated,downloadCount,voteCount,usabilityRating" ] \
+            && [ -n "$row" ] || fail
 
       - name: Publish to Kaggle
         id: publish
         # skipped when the dry-run switch is on; a scheduled run has no switch, so it publishes (card L4.1)
         if: ${{ !inputs.dry_run }}
-        # five datasets, each with an upload and up to 30 minutes of waiting for Kaggle, fit in well under this
+        # each dataset sent is an upload and up to 30 minutes of waiting for Kaggle; what changes in a week fits in this
         timeout-minutes: 240
         env:
           # the Kaggle secrets are given to this step and the sign-in check only (L4 card, Decisions: Sign-in)
           KAGGLE_USERNAME: ${{ secrets.KAGGLE_USERNAME }}
-          KAGGLE_KEY: ${{ secrets.KAGGLE_KEY }}
+          KAGGLE_API_TOKEN: ${{ secrets.KAGGLE_API_TOKEN }}
           PYTHONUNBUFFERED: "1"  # the log shows each line as it happens, in order, during a long upload
         run: |
           : "${KAGGLE_USERNAME:?the KAGGLE_USERNAME repo secret is not set}"
