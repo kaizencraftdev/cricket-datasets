@@ -180,12 +180,16 @@ Every Monday at 03:17 UTC, GitHub runs `.github/workflows/publish.yml` on `main`
 commit, installs its packages from `requirements-publish.lock`, downloads Cricsheet, builds every dataset and its
 Parquet files, runs the tests, prints the dry run, then runs `make publish`, with the same checks and rules as on the
 laptop, so only new and changed datasets are sent, private. It signs in to Kaggle with the repo
-secrets `KAGGLE_USERNAME` and `KAGGLE_KEY`, which only the sign-in check and the publish step get (the dry run gets
-the owner name, for the page ids). The run's summary page shows the dry run's and the publish's lines, with the owner
-name written `<owner>`.
+secrets `KAGGLE_USERNAME` (the owner name, which the pages need) and `KAGGLE_API_TOKEN` (a Kaggle API token), which
+only the sign-in check and the publish step get (the dry run gets the owner name, for the page ids). The run's
+summary page shows the dry run's and the publish's lines, with the owner name written `<owner>`.
 
 - **Sign-in check:** on a real run, just before `make publish`, the run reads the owner's Kaggle list (printing none
-  of it) and stops with "Kaggle sign-in failed: check the KAGGLE_USERNAME and KAGGLE_KEY secrets" if that fails.
+  of it) and goes on only if it lists at least one dataset: a wrong sign-in does not always make Kaggle refuse, it
+  can list none. Otherwise it stops with "Kaggle sign-in failed: the token is missing, wrong or expired; check the
+  KAGGLE_USERNAME and KAGGLE_API_TOKEN secrets". Nothing was sent. Make a new token on Kaggle (Settings → API
+  Tokens → *Generate New Token*), put it in the `KAGGLE_API_TOKEN` repo secret (GitHub: Settings → Secrets and
+  variables → Actions), and run again.
 - **Run it now:** Actions → *publish* → *Run workflow*. A real run starts only from `main`; from any other branch it
   stops in its first step. Tick **dry_run** to see what would be sent, from any branch; nothing is sent and nothing
   is committed.
