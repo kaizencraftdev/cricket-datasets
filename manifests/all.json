@@ -1,23 +1,23 @@
 {
   "dataset": "all",
   "slug": "cricket-complete-dataset",
-  "matches": 23530,
-  "deliveries": 11841691,
-  "innings": 52044,
+  "matches": 23554,
+  "deliveries": 11853927,
+  "innings": 52099,
   "first_date": "2001-12-19",
-  "last_date": "2026-12-02",
-  "match_ids_sha256": "52f2a5faebe721dee8b8285b7eff5b9269b09df4e9e694ed6a3fe57a2dba4547",
-  "files_sha256": "a1637fa2b550bb99f65ba259171545579e4841db796f929607fac6a22a89dbcc",
+  "last_date": "2026-12-06",
+  "match_ids_sha256": "745ac8eb1cd3ca552ce19fd8a6c7c1f21a1d88ae90884eda6782ccd4e7044492",
+  "files_sha256": "c63f3073bfeb3d069251e43b4fb8203ce853d2f34f130924fc66204e288fe8cb",
   "files": [
     {
       "path": "all_match_info_data.csv",
-      "rows": 23530,
-      "sha256": "6afa59d4eda17ea1547cec768da951f8f0968dcbbb984d6cb40487dd6ad930d1"
+      "rows": 23554,
+      "sha256": "ecbbe9f7a7cfb060b9d0fafab033d90c7d640c4d49ebd94411f5861fd510c825"
     },
     {
       "path": "all_innings_data.csv",
-      "rows": 52044,
-      "sha256": "bb184dfc4cef2ca3a0cc50e042c66ddc33b754a30a150864a1431feb2ffb3cf8"
+      "rows": 52099,
+      "sha256": "413ab13817e12e02be8c8b0f0cd6cdaa83c7b855aaeaa0caa1c33a77900f7e02"
     },
     {
       "path": "all_it20_female_ball_by_ball_data.csv",
@@ -31,8 +31,8 @@
     },
     {
       "path": "all_mdm_male_ball_by_ball_data.csv",
-      "rows": 3835750,
-      "sha256": "c157532e4a49fd50d44d9139c9852fea6e511e22604e5afb9c886adaa5c8cea5"
+      "rows": 3841205,
+      "sha256": "421a549700b6e3c1c7df31ee913fc7f883bba65c37e1468188a6e9b38e5f75eb"
     },
     {
       "path": "all_odi_female_ball_by_ball_data.csv",
@@ -41,8 +41,8 @@
     },
     {
       "path": "all_odi_male_ball_by_ball_data.csv",
-      "rows": 1393517,
-      "sha256": "767ff01e90021e727d7e5d2a70f509c359ed6f7537111a16767a4adb4122b015"
+      "rows": 1397030,
+      "sha256": "8ad15305b76aa74c242f0fca777df38c134ff5fbefe5744352293b6bbac511c1"
     },
     {
       "path": "all_odm_female_ball_by_ball_data.csv",
@@ -56,13 +56,13 @@
     },
     {
       "path": "all_t20_female_ball_by_ball_data.csv",
-      "rows": 841866,
-      "sha256": "4c8703b89682824dbb964e233f193c8a4dcfc43270a66a666daf3d585459c255"
+      "rows": 842374,
+      "sha256": "d9f51b0d8352de25425bf3e89bfbe36f6dcf728729611510f33be5085da0552f"
     },
     {
       "path": "all_t20_male_ball_by_ball_data.csv",
-      "rows": 2505418,
-      "sha256": "50d6d262dbbd307e943c1cc85752263c6dda1e9d94d86cc1d9c877310091f131"
+      "rows": 2508178,
+      "sha256": "05a8593ceeddb30bd745bbbd3dc1e41b7c7f67faf46f2b10c9f253bf93c43e4c"
     },
     {
       "path": "all_test_female_ball_by_ball_data.csv",
@@ -75,7 +75,7 @@
       "sha256": "910409db8cf8305d51626ff264f11e22ee543175ecf8011e56de9f6f86737025"
     }
   ],
-  "page_sha256": "45cafbdc5fd8c8db56dcee064294fe2c7b014a3f3e0c1ca751e606219a8a81a3",
+  "page_sha256": "5f145b94b2b03d4329607e124347abd4324934298d673a14157e7d72cde4258c",
   "match_ids": [
     "1000851",
     "1000853",
@@ -16719,6 +16719,7 @@
     "1525662",
     "1525663",
     "1525664",
+    "1525665",
     "1526564",
     "1526565",
     "1526566",
@@ -17591,6 +17592,8 @@
     "1543982",
     "1543983",
     "1543984",
+    "1543985",
+    "1543986",
     "1544001",
     "1544002",
     "1544120",
@@ -17657,6 +17660,9 @@
     "1544876",
     "1544877",
     "1544878",
+    "1544879",
+    "1544880",
+    "1544881",
     "1545655",
     "1545656",
     "1545657",
@@ -17844,6 +17850,11 @@
     "1546792",
     "1546793",
     "1546794",
+    "1546795",
+    "1546796",
+    "1546797",
+    "1546798",
+    "1546799",
     "1547089",
     "1547090",
     "1547091",
@@ -18157,6 +18168,11 @@
     "1557456",
     "1557457",
     "1557458",
+    "1557459",
+    "1557460",
+    "1557461",
+    "1557462",
+    "1557463",
     "1557520",
     "1557521",
     "1557522",
@@ -18282,6 +18298,12 @@
     "1560729",
     "1560730",
     "1560731",
+    "1561100",
+    "1561101",
+    "1561102",
+    "1561103",
+    "1561104",
+    "1561105",
     "1562227",
     "1562228",
     "1562229",
@@ -18296,6 +18318,8 @@
     "1562330",
     "1562331",
     "1562348",
+    "1565442",
+    "1565443",
     "207334",
     "208321",
     "208835",
