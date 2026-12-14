@@ -1,25 +1,25 @@
 {
   "dataset": "bbl",
   "slug": "bbl-complete-dataset",
-  "matches": 662,
-  "deliveries": 153250,
+  "matches": 663,
+  "deliveries": 153484,
   "first_date": "2011-12-16",
-  "last_date": "2026-01-25",
-  "match_ids_sha256": "f73b21f3993c86ca3e5789500c4ed0f6a508375aee1c94c781c162342408a1bf",
-  "files_sha256": "26088d2461fd55c8203dca6a22c481a1de515c21a080c97ae147fa5ce449f1d5",
+  "last_date": "2026-12-12",
+  "match_ids_sha256": "5579f51eca783b3a17f748cc345a967c25c412988734ba1f776e36b1585f9b0f",
+  "files_sha256": "017d43b51d1efc25cae3b59e40b0fb6a387ed592de968eb4c28ba3b09dc2be6a",
   "files": [
     {
       "path": "bbl_match_info_data.csv",
-      "rows": 662,
-      "sha256": "9f6de857ab076efba9550b3837073d066d753335f275a77b0784685779a7ef77"
+      "rows": 663,
+      "sha256": "69889ee0ba594fb542d080943ccc949dbbaafa8eaf808daabb8a29996dd36ad2"
     },
     {
       "path": "bbl_match_ball_by_ball_data.csv",
-      "rows": 153250,
-      "sha256": "bf0998603e2676946b16872ced4980c16b4396c154cfd6f4a0685a280fab8ddc"
+      "rows": 153484,
+      "sha256": "72fe82f3c2c801be24fbd918f5a001ee693641284a497c0319a3656f63ffd8fd"
     }
   ],
-  "page_sha256": "6c08c13fc380ac6b03fd28a1f65d4bef8d0c59d557d803cc9b8c9c06e75e456c",
+  "page_sha256": "45316759396d4b5d6e918b6249963e5fbf3f4dfc664b3d664a6d141cfde85d9f",
   "match_ids": [
     "1023581",
     "1023583",
@@ -528,6 +528,7 @@
     "1493279",
     "1493280",
     "1493281",
+    "1545498",
     "524915",
     "524916",
     "524917",
