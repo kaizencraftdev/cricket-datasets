@@ -11,6 +11,8 @@
 #   changes      - what changed for the dataset's users, oldest first, each line starting with its date
 #                  ("3 Dec 2026: ..."). Only ever add a line at the end. The page shows them newest first under
 #                  What changed, and the next new version's note on Kaggle starts with the lines added since the last.
+#   notebook     - true on a league that gets a starter notebook, notebooks/<prefix>-beyond-the-basics.ipynb, written by
+#                  `make notebooks` from notebooks/template.ipynb (L7 card). Left off the all-cricket entry.
 # Names checked against the raw files on 29 Nov 2026: each league has the one spelling below.
 
 [wpl]
@@ -18,24 +20,28 @@ prefix = "wpl"
 kaggle = "wpl-complete-dataset"
 title = "WPL Complete Dataset"
 competitions = ["Women's Premier League"]
+notebook = true
 
 [bbl]
 prefix = "bbl"
 kaggle = "bbl-complete-dataset"
 title = "BBL Complete Dataset"
 competitions = ["Big Bash League"]
+notebook = true
 
 [wbbl]
 prefix = "wbbl"
 kaggle = "wbbl-complete-dataset"
 title = "WBBL Complete Dataset"
 competitions = ["Women's Big Bash League"]
+notebook = true
 
 [psl]
 prefix = "psl"
 kaggle = "psl-complete-dataset"
 title = "PSL Complete Dataset"
 competitions = ["Pakistan Super League"]
+notebook = true
 
 # The owner's IPL dataset, on Kaggle before this repo existed; it joined on 3 Dec 2026 (docs/DESIGN.md, The IPL
 # dataset joins). Its link has years in it and cannot change. Its first counts file is made by `make adopt` from the
@@ -45,6 +51,7 @@ prefix = "ipl"
 kaggle = "ipl-complete-dataset-2008-2022"
 title = "IPL Complete Dataset"
 competitions = ["Indian Premier League"]
+notebook = true
 notes = [
     "Teams were renamed over the years (Delhi Daredevils became Delhi Capitals, Kings XI Punjab became Punjab Kings, Royal Challengers Bangalore became Royal Challengers Bengaluru); the data keeps the name a team had at the time of the match.",
     "`venue` holds Cricsheet's current ground names, most of which include the city (`Eden Gardens, Kolkata`); versions of this dataset before December 2026 had shorter ones (see What changed).",

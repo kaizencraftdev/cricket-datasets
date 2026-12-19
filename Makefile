@@ -1,4 +1,4 @@
-.PHONY: fetch build build-all parquet pages check publish-dry publish adopt test
+.PHONY: fetch build build-all parquet pages check publish-dry publish adopt notebooks test
 
 # Download Cricsheet's full set into raw/
 fetch:
@@ -37,6 +37,11 @@ publish:
 # as they are on Kaggle now: make adopt DATASET=ipl FROM=<folder> (no network, never runs kaggle)
 adopt:
 	python3 adopt.py $(DATASET) $(FROM)
+
+# Write notebooks/<prefix>-beyond-the-basics.ipynb for every dataset with `notebook = true`, from notebooks/template.ipynb
+# (no outputs; no network; nothing is uploaded)
+notebooks:
+	python3 build_notebooks.py
 
 test:
 	python3 -m pytest -q
