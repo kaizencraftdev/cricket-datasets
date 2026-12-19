@@ -231,6 +231,18 @@ Kaggle has no dataset that holds other datasets. Every page gets the same genera
 in `datasets.toml`, with links, *instead of a Kaggle organisation, because moving datasets into one may change
 their links and the IPL link is used by other people's notebooks*. See `docs/features/L6-TASK-CARDS.md`.
 
+## A notebook for each league (19 Dec 2026)
+
+The IPL notebook "IPL: fielders, phases and play-offs" loaded the other leagues in its last section, so Kaggle listed
+it on the Code tab of all six datasets, BBL included. Each of the five T20 leagues (IPL, BBL, WBBL, WPL, PSL) now gets
+its own notebook, written by `make notebooks` from one template (`notebooks/template.ipynb`) for every
+`datasets.toml` entry with `notebook = true`, *instead of one shared notebook, because a notebook is listed under every
+dataset it loads; and instead of six hand-written notebooks, because the columns are the same in every league file, so
+a fix is made once*. Each notebook reads only its own dataset. There is none for the all-cricket dataset, *because it
+mixes formats, so the phase overs would not mean the same thing; it would be its own notebook, not a copy*. The IPL
+notebook keeps its title, file name and link. Nothing goes to Kaggle without the owner's yes. See
+`docs/features/L7-TASK-CARDS.md`.
+
 ## What the public pages showed (2 Dec 2026)
 
 The owner made all five datasets public on 2 Dec 2026, after a read of every page.
@@ -297,5 +309,6 @@ most likely to go stale*.
 - Whether a four was run rather than hit to the boundary, and player replacements.
 
 - Player and squad tables.
-- Starter notebooks for each league.
+- Starter notebooks for each league: lifted for the five T20 leagues on 19 Dec 2026 (see *A notebook for each league*);
+  the all-cricket dataset has none.
 - Daily updates.

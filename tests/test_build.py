@@ -202,8 +202,9 @@ def test_datasets_list_is_complete():
     assert len(prefixes) == len(set(prefixes))
     needed = {"prefix", "kaggle", "title", "competitions"}
     for key, v in leagues.items():
-        # `notes`, `tags` and `changes`, the page extras, are the only optional fields (L5 card, L5.1 and L5.4)
-        assert needed <= set(v) <= needed | {"notes", "tags", "changes"}, key
+        # `notes`, `tags` and `changes`, the page extras, and `notebook` are the only optional fields (L5 card, L5.1 and
+        # L5.4; L7 card, L7.1)
+        assert needed <= set(v) <= needed | {"notes", "tags", "changes", "notebook"}, key
         assert v["competitions"] and all(isinstance(n, str) and n for n in v["competitions"]), key
         assert not any(ch.isdigit() for ch in v["title"]), f"{key}: no years in names"
         # the IPL's link was made on Kaggle before this repo, with years in it, and cannot change (L5 card, decisions)
